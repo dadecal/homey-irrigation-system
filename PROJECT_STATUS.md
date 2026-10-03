@@ -4,7 +4,7 @@ Sistema de Riego ESP32 + Homey
 
 Estado del proyecto
 
-Última actualización: 29 de agosto de 2026
+Última actualización: 3 de octubre de 2026
 
 ⸻
 
@@ -33,7 +33,7 @@ Dispositivo “Riego Manual”	✅ Finalizado
 Histórico de riego	✅ Finalizado
 Sincronización sensores	✅ Finalizada
 Persistencia	✅ Finalizada
-Aplicación Homey nativa Rama 2	✅ Activa v2.0.18
+Aplicación Homey nativa Rama 2	✅ Activa v2.0.23-dev
 Scheduler	✅ Finalizado
 Programador	✅ Finalizado
 Rain Delay	✅ Finalizado
@@ -56,7 +56,9 @@ Hardware.
 
 Estado:
 
-✅ Firmware `1.0.6` instalado por OTA desde `dist/releases/v2.0.21`.
+✅ Firmware `1.0.10-dev` instalado por OTA como build de diagnostico. La
+release `v2.0.24` publica el mismo cambio como firmware oficial `1.0.10`, sin
+hacer OTA automaticamente.
 
 La versión `1.0.1` introduce calibración de caudal por sector. S1 queda
 provisionalmente en `990 pulsos/L` tras observar `72.76 L` en 5 minutos con el
@@ -83,6 +85,53 @@ ignorando la deteccion durante `60s` despues del cierre de cualquier rele.
 La versión `1.0.6` anade una barrera local de volumen maximo por sector: si un
 riego supera `300 L` en una misma linea, el ESP32 registra
 `irrigation.safety` y fuerza el cierre del rele como fuga probable.
+
+La versión `1.0.7-dev` expone temporalmente en Homey el caudal instantaneo y
+los pulsos totales por linea para diagnosticar lecturas `0 L` y posibles cruces
+entre sector, caudalimetro y capability. No es release estable.
+
+Prueba controlada del 2026-08-30: S1 activo no genero pulsos; S2 activo genero
+pulsos simultaneos en L2, L3 y L6. Tras la mitigacion de fugas durante riego,
+S2 siguio generando pulsos cruzados pero no disparo falsa incidencia de fuga.
+En la misma prueba el ciclo manual `1 min` no cerro en plazo y se paro desde
+Homey, pendiente de diagnostico app/motor.
+
+La versión `1.0.8-dev` intento forzar `use_pcnt: false` para repetir la prueba
+con contadores por interrupcion GPIO, pero tras OTA el ESP32 quedo accesible
+solo por ping/OTA y no levanto API ni web server. Se descarta como build de
+prueba operativo.
+
+La versión `1.0.9-dev` vuelve a PCNT para recuperar API/web y mantener el
+diagnostico con contadores visibles.
+
+La versión `1.0.10` anade recuperacion local de conectividad WiFi para
+redes mesh. El firmware deja `post_connect_roaming: true` explicito y, si el
+RSSI queda por debajo de `-80 dBm` durante dos comprobaciones consecutivas de
+5 minutos, recicla solo la interfaz WiFi (`wifi.disable` + `wifi.enable`) para
+forzar una nueva asociacion al SSID y buscar un nodo mejor. No reinicia el
+ESP32, no abre ni cierra reles y no modifica estado de riego. Este cambio nace
+tras observar que, despues de un posible microcorte, el ESP32 podia quedar
+asociado a un nodo mesh lejano con RSSI aproximado de `-91 dBm`, perdida de
+paquetes y telemetria congelada hacia Homey.
+
+Validacion fisica del 2026-09-05: los caudalimetros se han recableado a traves
+de un modulo optoacoplador de 8 canales en modo NPN. La entrada del opto usa
+COM a +5V y cada senal amarilla de caudalimetro a su canal `IN-0X`; la salida
+del opto usa VCC a 3.3V del ESP32, GND comun y `OUT-0X` hacia el GPIO de cada
+linea. Se detecto que el positivo de 3.3V de la salida del opto no estaba bien
+conectado; al corregirlo, los LED del modulo se encendieron con intensidad
+normal. Tambien se corrigio una polaridad invertida en L3, tras lo cual L3
+volvio a generar pulsos.
+
+Con el opto correctamente alimentado, una prueba secuencial corta de S1, S2 y
+S4 conto solo en su linea correspondiente, sin reproducir el cruce anterior de
+pulsos hacia L3/L6. Prueba posterior de S3/L3: L3 paso de 20 a 621 pulsos
+durante una apertura breve. Queda pendiente conectar mangueras y validar L5 y
+L6. Observacion importante: al cerrar el agua, los sensores Hall no siempre
+vuelven a salida alta; pueden quedar en 0V si el rotor se detiene en posicion
+activa. Por tanto, un LED del opto encendido en reposo no implica por si solo
+flujo ni fuga; la senal valida es la conmutacion/avance de pulsos durante el
+paso de agua.
 
 ⸻
 
@@ -128,7 +177,39 @@ Aplicación Homey nativa Rama 2
 
 Estado:
 
-✅ Instalada desde artefacto release v2.0.18
+✅ Build de diagnostico `2.0.23-dev` instalada sin release formal. Homey exige
+manifest numerico y muestra `2.0.23`; `/release.appVersion` y `package.json`
+identifican la build instalada como `2.0.23-dev`. La ultima release estable sigue siendo
+`homeyAppV2@2.0.18`.
+
+Incidencia operativa del 2026-10-03: durante la depuracion se uso una
+instalacion limpia de la app v2, que elimino los devices nativos y los ajustes
+internos de la app. Los devices se recrearon mediante sesion de usuario Homey:
+`Sistema de Riego v2` `a5a22794-1a8b-4e21-82b1-c8cd09c4f873`,
+`Riego Manual v2` `ee48d94f-7704-4dd5-bedc-63ea02f138a7` e
+`Historico de Riego v2` `fcf18422-6368-4101-866c-971c9bce976a`. Todos los
+servicios Rama 2 quedaron restaurados en `ACTIVE_COMPAT`, motor `IDLE`, sector
+`0`, RAW disponible y seis reles apagados. El programador automatico quedo
+desactivado con duraciones a `0` porque la configuracion previa no estaba
+disponible en documentacion local; debe reconfigurarse desde settings antes de
+volver a programar riegos automaticos.
+
+Comprobacion de recuperacion de estadisticas tras la incidencia: los settings
+actuales de la app solo conservan `appStateV2`, `migrationControlV2`, `id` y
+`uri`; `appStateV2.history.lastProjection=null`, `lastProjectedEventId=null` y
+`appStateV2.engine.history` esta vacio. Homey Insights lista logs del nuevo
+`Historico de Riego v2`, pero no expone valores antiguos del device eliminado.
+No se ha encontrado una fuente local fiable para reconstruir la estadistica
+historica destruida por la instalacion limpia.
+
+Release `v2.0.24` pendiente de instalar en Homey hasta que el propietario
+restaure el backup de Homey: `Historico de Riego v2` deja de tratar
+`Duracion acumulada`, `Litros acumulados` y `Numero de riegos` como estadistica
+absoluta. El contador se retira. Las dos capabilities numericas se conservan
+por compatibilidad interna, pero pasan a mostrarse como `Duracion total ultimo
+programa` y `Litros totales ultimo programa`: suman los sectores consecutivos
+de la ultima ejecucion programada. `Ultima duracion` y `Ultimos litros` siguen
+siendo la ultima ejecucion de sector.
 
 Release activa:
 
@@ -228,6 +309,19 @@ un evento reciente `Flow detected on line X while relay is off`,
 la capability Homey activa, permitiendo detectar cruces entre linea ESPHome,
 descriptor Homey y posible cableado/sensor. No resuelve por si solo los
 sectores con `0 L`; deja trazabilidad para aislar el origen si se repite.
+
+Cambio dev posterior, instalado en Homey sin release formal: `HealthService` agrupa las
+notificaciones por incidencia raiz cuando el motor ya esta en
+`ENGINE_STOP_UNCONFIRMED`. Asi una misma parada no confirmada no vuelve a
+disparar `health_transition` cada vez que ESPHome Controller alterna entre
+conectado y offline; el estado de Health se sigue persistiendo con los cambios
+de conectividad para diagnostico.
+
+Cambio dev posterior, instalado en Homey sin release formal: Health lee tambien la
+interrupcion del motor nativo y, cuando queda en `READY_TO_RESUME`, sustituye
+la incidencia de cierre no confirmado por `ENGINE_READY_TO_RESUME`. Esto
+dispara el Flow de incidencia una sola vez con un mensaje accionable para
+reanudar o cancelar desde la app si queda cola pendiente.
 
 Responsabilidad:
 

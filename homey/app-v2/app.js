@@ -113,6 +113,7 @@ module.exports = class IrrigationAppV2 extends Homey.App {
         this.systemDeviceProjectionService?.scheduleFastRefresh?.(`manual-${command.action}`);
       },
     });
+    await this.ensureNativeDevices();
     this.migrationReadinessService = new MigrationReadinessService({
       configStore: this.configStore,
       controlStore: this.migrationControlStore,
@@ -182,8 +183,58 @@ module.exports = class IrrigationAppV2 extends Homey.App {
         : 'Rama 2 Scheduler en sombra. No emite solicitudes de riego.',
       startedAt: this.startedAt || 0,
       release: getReleaseInfo(),
+      nativeDevices: this.nativeDeviceEnsureResult || [],
       scheduler,
     };
+  }
+
+  async ensureNativeDevices() {
+    const ensureSteps = [
+      {
+        id: 'system',
+        label: 'Sistema de Riego v2',
+        run: () => this.systemDeviceProjectionService.ensureDevice(),
+      },
+      {
+        id: 'manual',
+        label: 'Riego Manual v2',
+        run: () => this.manualDeviceService.ensureDevice(),
+      },
+      {
+        id: 'history',
+        label: 'Historico de Riego v2',
+        run: () => this.historyService.ensureNativeDevice(),
+      },
+    ];
+
+    const results = [];
+    for (const step of ensureSteps) {
+      try {
+        const result = await step.run();
+        const summary = {
+          id: step.id,
+          label: step.label,
+          created: Boolean(result?.created),
+          reason: result?.reason || 'OK',
+          deviceId: result?.device?.id || null,
+        };
+        results.push(summary);
+        this.log(`Native device ensure ${step.label}: ${summary.reason}`);
+      } catch (error) {
+        const summary = {
+          id: step.id,
+          label: step.label,
+          created: false,
+          reason: 'ERROR',
+          error: error.message,
+        };
+        results.push(summary);
+        this.error(`Native device ensure ${step.label} failed`, error);
+      }
+    }
+
+    this.nativeDeviceEnsureResult = results;
+    return results;
   }
 
   getRelease() {

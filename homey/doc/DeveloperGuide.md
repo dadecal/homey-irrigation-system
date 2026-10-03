@@ -10,6 +10,20 @@ Debe mantenerse sincronizado con el código.
 
 La arquitectura conceptual se describe en Architecture.md.
 
+Estado operativo actual de Rama 2
+
+La Rama 2 productiva es una generacion independiente de Rama 1. En el estado
+actual instalado, los servicios activos usan `appStateV2` y devices nativos de
+Rama 2; no deben depender de scripts, Variables Logic, devices ni artefactos V1.
+Las secciones historicas de migracion que mencionan `legacy`, `compatibilidad`,
+`Irrigation.*` o `Irrigation.js` describen fases anteriores y no autorizan
+reintroducir dependencias V1 en codigo activo. Si una instruccion historica
+contradice el estado actual, prevalece este bloque y `PROJECT_STATUS.md`.
+
+Regla operativa aprendida: una instalacion limpia de Homey puede borrar
+ManagerSettings, devices nativos e historico. Por tanto `--clean` esta
+prohibido salvo peticion literal del propietario tras advertencia explicita.
+
 ⸻
 
 1. Organización del proyecto
@@ -112,10 +126,16 @@ ambiental/conexion.
 `HistoryService` soporta `ACTIVE_COMPAT`. En modo activo proyecta el ultimo
 evento hacia `Historico de Riego v2` y solo despues actualiza
 `appStateV2.history.lastProjectedEventId`. Esa clave interna es la barrera de
-idempotencia de Rama 2: si el evento ya esta proyectado, no se incrementan
-acumulados, contador ni duracion. Si la marca interna esta vacia pero el device
-nativo ya contiene el ultimo evento, el servicio lo reconoce por estado nativo
-y evita duplicar acumulados.
+idempotencia de Rama 2: si el evento ya esta proyectado, no reprocesa la vista
+del historico. `Ultima duracion` y `Ultimos litros` describen la ultima
+ejecucion de sector. `Duracion total ultimo programa` y
+`Litros totales ultimo programa` reutilizan las antiguas capabilities internas
+de acumulados, pero su semantica activa es el resumen de la ultima ejecucion de
+programa `SCHEDULER`, sumando los sectores consecutivos derivados de
+`appStateV2.engine.history`. Para riegos manuales el resumen coincide con el
+sector unico. El contador `Numero de riegos` queda retirado. Si la marca
+interna esta vacia pero el device nativo ya contiene el ultimo evento, el
+servicio lo reconoce por estado nativo y evita duplicar la proyeccion.
 
 Estado actual: `HealthService` y `HistoryService` estan en `ACTIVE_COMPAT`.
 `HistoryService` ya no depende de escribir ni leer
@@ -171,8 +191,18 @@ posible discrepancia entre linea fisica/firmware y descriptor de Homey.
 Estado actual: `RecoveryService` de Rama 2 esta en `ACTIVE_COMPAT`. La app
 Rama 1 `com.dadecal.irrigation` esta desactivada para evitar doble
 autorrecuperacion. Recovery v2 puede reiniciar ESPHome Controller si el
-dispositivo `Riego` permanece no disponible, y notifica mediante el Flow
+dispositivo `Riego` permanece no disponible o si la telemetria publicada por
+ESPHome Controller queda congelada durante varios minutos con un ultimo error
+`api.connection` asociado a Homey (`192.168.2.35`). Este segundo caso cubre
+fallos en los que Homey sigue devolviendo el device pero las capabilities ya no
+avanzan tras un `CONNECTION_CLOSED`. Recovery notifica mediante el Flow
 `Riego - Aviso autorrecuperacion ESPHome v2` basado en `recovery_event`.
+Desde `homeyAppV2@2.0.23-dev`, Recovery distingue la causa probable
+(`ESP_RAW_UNAVAILABLE`, `ESP_RAW_READ_FAILED` o `ESP_API_LINK_STALE`) de la
+accion de recuperacion. El reinicio automatico puede seguir siendo de ESPHome
+Controller, pero el mensaje de usuario debe indicar que se intenta recuperar el
+enlace ESP32/ESPHome cuando la evidencia no apunta a una caida de la app
+Controller.
 Si Homey devuelve `Missing Scopes` al invocar `restartApp`, Recovery v2 marca
 `restartBlockedReason=MISSING_SCOPES`, expone
 `canRestartController=false` en `/recovery/status` y no reintenta el reinicio
@@ -279,6 +309,10 @@ de salud. La firma completa conserva warnings y telemetria para diagnostico,
 pero `health_transition` solo se reemite si cambia el conjunto de incidencias
 accionables (`ERROR`/`OFFLINE`). Un warning accesorio de ESPHome no debe
 re-notificar el mismo error de motor.
+Si el motor nativo pasa de una interrupcion `AWAITING_CONTROLLER` a
+`READY_TO_RESUME`, Health debe cambiar la incidencia accionable a
+`ENGINE_READY_TO_RESUME` y emitir el trigger una vez. Ese aviso no reanuda el
+riego: solo informa de que queda cola pendiente y requiere accion desde la app.
 
 La activacion de `engine=ACTIVE_COMPAT` se realiza mediante
 `PUT /migration/control`. Para el servicio `engine`, la API ejecuta primero
@@ -955,6 +989,40 @@ construir artefacto, instalar el artefacto exacto y registrar el manifest. En
 la versión actual del CLI, `--skip-build` valida contra `.homeybuild` pero
 empaqueta la ruta raíz de la app, por lo que no representa exactamente el
 artefacto generado.
+
+Prohibicion operativa: no usar `homey app install --clean`, ni combinaciones
+equivalentes, salvo instruccion literal del propietario despues de advertir que
+borra dispositivos, settings e historico interno de la app. En Rama 2, el
+historico y estadisticas de riego viven en estado interno y devices nativos; una
+instalacion limpia puede destruir la razon principal de la app. La regla aplica
+tambien durante depuracion.
+
+Checklist obligatorio antes de cualquier instalacion Homey, incluso dev:
+
+1. Leer y anotar version actual instalada, version a instalar y si es `.dev`.
+2. Confirmar que el comando no usa modo limpio ni borra estado.
+3. Confirmar RAW `Riego` disponible o diagnosticarlo aparte.
+4. Confirmar motor `IDLE`, sector activo `0`, cola sin riego en curso y seis
+   reles RAW apagados.
+5. Confirmar existencia de los devices nativos v2 y apuntar sus IDs.
+6. Leer `/status`, `/engine/status`, `/recovery/status` y, si se va a tocar
+   `engine=ACTIVE_COMPAT`, ejecutar `/migration/readiness/check`.
+7. Si el programador automatico esta configurado, registrar `enabled`,
+   `startTime`, `intervalDays`, `sectorDurations` y `lastRunDate` antes de
+   instalar.
+
+Matriz de permisos conocida:
+
+* sandbox local: puede bloquear red local y requerir permiso elevado para
+  llamadas a `192.168.2.35`;
+* Homey MCP: adecuado para listar devices y leer/escribir capabilities, pero no
+  sustituye todos los endpoints internos de la app;
+* token interno de app (`HomeyAPI.createAppAPI`): puede fallar con
+  `Missing Scopes` al crear devices propios o reiniciar otras apps;
+* sesion de usuario/CLI Homey: puede ejecutar PairSessions y endpoints que el
+  token interno no puede, pero debe usarse con cuidado y registrando la accion;
+* un error `Missing Scopes` debe documentar canal exacto, operacion exacta y
+  alternativa usada. No asumir que otro canal tendra permisos equivalentes.
 
 Una release Rama 2 donde cambia la app pero no cambia ESP32 se registra con:
 

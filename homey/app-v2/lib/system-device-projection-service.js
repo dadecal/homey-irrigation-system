@@ -491,6 +491,9 @@ class SystemDeviceProjectionService {
 
     for (const device of this.devices) {
       const deviceResult = [];
+      if (typeof device.setAvailable === 'function') {
+        await device.setAvailable();
+      }
       for (const [capability, value] of Object.entries(projection.values)) {
         deviceResult.push(await setCapabilityIfNeeded(device, capability, value));
       }

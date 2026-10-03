@@ -3,7 +3,7 @@
 const { MODE, SERVICE } = require('./constants');
 
 function serviceResult(name, mode, activeCompatSupported, check, evaluate) {
-  const result = evaluate(check);
+  const result = evaluate(check, mode);
   return {
     name,
     mode,
@@ -12,7 +12,7 @@ function serviceResult(name, mode, activeCompatSupported, check, evaluate) {
   };
 }
 
-function evaluateHealth(health) {
+function evaluateHealth(health, mode) {
   if (!health || health.skipped) {
     return {
       observed: false,
@@ -20,6 +20,16 @@ function evaluateHealth(health) {
       readyForCutover: false,
       blocker: 'HEALTH_CHECK_NOT_AVAILABLE',
       check: health || null,
+    };
+  }
+
+  if (mode === MODE.ACTIVE_COMPAT && health.status === 'OK') {
+    return {
+      observed: true,
+      readyToCompare: true,
+      readyForCutover: true,
+      blocker: null,
+      check: health,
     };
   }
 
@@ -41,6 +51,17 @@ function evaluateStatusSync(projection) {
       readyForCutover: false,
       blocker: 'STATUS_SYNC_CHECK_NOT_AVAILABLE',
       check: projection || null,
+    };
+  }
+
+  if (projection.retired === true) {
+    return {
+      observed: true,
+      readyToCompare: true,
+      readyForCutover: true,
+      blocker: null,
+      pendingProjectionDifferences: [],
+      check: projection,
     };
   }
 

@@ -1,7 +1,7 @@
 {
   "_comment": "This file is generated. Please edit .homeycompose/app.json instead.",
   "id": "com.dadecal.irrigation.v2",
-  "version": "2.0.18",
+  "version": "2.0.24",
   "sdk": 3,
   "compatibility": ">=10.0.0",
   "name": {
@@ -444,7 +444,6 @@
         "irrigation_history_last_duration",
         "irrigation_history_last_liters",
         "irrigation_history_accumulated_liters",
-        "irrigation_history_watering_count",
         "irrigation_history_accumulated_duration",
         "irrigation_history_sector_1_last",
         "irrigation_history_sector_1_duration",
@@ -632,8 +631,8 @@
       "type": "number",
       "icon": "/assets/capability-icons/clock.svg",
       "title": {
-        "en": "Accumulated duration",
-        "es": "Duracion acumulada"
+        "en": "Last program total duration",
+        "es": "Duracion total ultimo programa"
       },
       "units": {
         "en": "min",
@@ -649,8 +648,8 @@
       "type": "number",
       "icon": "/assets/capability-icons/water.svg",
       "title": {
-        "en": "Accumulated water",
-        "es": "Litros acumulados"
+        "en": "Last program total water",
+        "es": "Litros totales ultimo programa"
       },
       "units": {
         "en": "L",
@@ -1100,19 +1099,6 @@
       "getable": true,
       "setable": false,
       "uiComponent": "sensor"
-    },
-    "irrigation_history_watering_count": {
-      "type": "number",
-      "icon": "/assets/capability-icons/queue.svg",
-      "title": {
-        "en": "Watering count",
-        "es": "Numero de riegos"
-      },
-      "getable": true,
-      "setable": false,
-      "uiComponent": "sensor",
-      "decimals": 0,
-      "insights": true
     },
     "irrigation_humidity": {
       "type": "number",

@@ -39,6 +39,7 @@ function createAppState(initialRecovery = null, engineState = 'IDLE') {
 function createService({
   available = true,
   activeRelays = [],
+  rawCapabilities = {},
   mode = 'SHADOW',
   engineMode = 'SHADOW',
   engineState = 'IDLE',
@@ -74,6 +75,9 @@ function createService({
             capabilitiesObj[capability] = { value: true };
           }
         });
+        for (const [capability, value] of Object.entries(rawCapabilities)) {
+          capabilitiesObj[capability] = { value };
+        }
         return { id, available, capabilitiesObj };
       },
     },
@@ -218,13 +222,86 @@ test('restarts ESPHome Controller in ACTIVE_COMPAT after idle threshold', async 
   assert.deepEqual(restartCalls, [{ id: 'com.ugrbnk.esphome' }]);
   assert.equal(appState.recovery.attemptsInIncident, 1);
   assert.equal(appState.recovery.awaitingRecovery, true);
+  assert.equal(appState.recovery.lastFailureReason, 'ESP_RAW_UNAVAILABLE');
+  assert.equal(appState.recovery.lastFailureMessage, 'Dispositivo ESPHome Riego no disponible en Homey');
   assert.equal(appState.recovery.events[0].type, 'RESTART_REQUESTED');
+  assert.equal(appState.recovery.events[0].failureReason, 'ESP_RAW_UNAVAILABLE');
   assert.deepEqual(triggerCalls, [{
     status: 'RESTART_REQUESTED',
-    message: 'Reinicio automatico 1/3 de ESPHome Controller solicitado',
+    message: 'Reinicio automatico 1/3 de ESPHome Controller solicitado para recuperar enlace ESP32/ESPHome: Dispositivo ESPHome Riego no disponible en Homey',
     attempts: 1,
   }]);
   assert.deepEqual(stateWrites.map(write => write.key), ['recovery']);
+});
+
+test('treats frozen Homey API telemetry as unavailable and restarts after idle threshold', async () => {
+  let now = NOW;
+  const { service, restartCalls } = createService({
+    available: true,
+    mode: 'ACTIVE_COMPAT',
+    hasScope: scope => scope === constants.RESTART_REQUIRED_SCOPE,
+    now: () => now,
+    rawCapabilities: {
+      'measure_duration.uptime': 327900.4375,
+      'measure_generic.esp_secuencia_er': 76,
+      'measure_signal_strength.rssi_wif': -58,
+      'measure_generic.heap_libre': 233724,
+      'text_sensor.esp_componente_error': 'api.connection',
+      'text_sensor.esp__ltimo_error': '[W][api.connection:2467]: @2colors/esphome-native-api 1.3 (192.168.2.35): Reading failed CONNECTION_CLOSED errno=128',
+      'text_sensor.esp__ltimo_cliente_a': 'CONNECTED: @2colors/esphome-native-api 1.3 @ 192.168.2.35',
+    },
+  });
+
+  const first = await service.check();
+  now += constants.STALE_TELEMETRY_MS + 1;
+  const second = await service.check();
+  const third = await service.check();
+  const fourth = await service.check();
+
+  assert.equal(first.status, 'AVAILABLE');
+  assert.equal(second.status, 'PENDING');
+  assert.equal(third.status, 'PENDING');
+  assert.equal(fourth.status, 'RESTART_REQUESTED');
+  assert.equal(second.availability.reason, 'STALE_API_TELEMETRY');
+  assert.equal(fourth.state.lastFailureReason, 'ESP_API_LINK_STALE');
+  assert.equal(fourth.state.lastFailureMessage, 'Enlace ESP32/ESPHome Controller sin telemetria nueva');
+  assert.equal(fourth.state.events[0].failureReason, 'ESP_API_LINK_STALE');
+  assert.deepEqual(restartCalls, [{ id: 'com.ugrbnk.esphome' }]);
+});
+
+test('treats unresponsive Homey API telemetry as unavailable and restarts after idle threshold', async () => {
+  let now = NOW;
+  const { service, restartCalls } = createService({
+    available: true,
+    mode: 'ACTIVE_COMPAT',
+    hasScope: scope => scope === constants.RESTART_REQUIRED_SCOPE,
+    now: () => now,
+    rawCapabilities: {
+      'measure_duration.uptime': 2104.157958984375,
+      'measure_generic.esp_secuencia_er': 79,
+      'measure_signal_strength.rssi_wif': -57,
+      'measure_generic.heap_libre': 236104,
+      'text_sensor.esp_componente_error': 'api.connection',
+      'text_sensor.esp__ltimo_error': '[W][api.connection:2461]: @2colors/esphome-native-api 1.3 (192.168.2.35): is unresponsive; disconnecting',
+      'text_sensor.esp__ltimo_cliente_a': 'CONNECTED: @2colors/esphome-native-api 1.3 @ 192.168.2.35',
+    },
+  });
+
+  const first = await service.check();
+  now += constants.STALE_TELEMETRY_MS + 1;
+  const second = await service.check();
+  const third = await service.check();
+  const fourth = await service.check();
+
+  assert.equal(first.status, 'AVAILABLE');
+  assert.equal(second.status, 'PENDING');
+  assert.equal(third.status, 'PENDING');
+  assert.equal(fourth.status, 'RESTART_REQUESTED');
+  assert.equal(second.availability.reason, 'STALE_API_TELEMETRY');
+  assert.equal(fourth.state.lastFailureReason, 'ESP_API_LINK_STALE');
+  assert.equal(fourth.state.lastFailureMessage, 'Enlace ESP32/ESPHome Controller sin telemetria nueva');
+  assert.equal(fourth.state.events[0].failureReason, 'ESP_API_LINK_STALE');
+  assert.deepEqual(restartCalls, [{ id: 'com.ugrbnk.esphome' }]);
 });
 
 test('reports whether the app API token has the restart scope', async () => {
@@ -259,10 +336,10 @@ test('does not call restartApp when the app API token lacks the restart scope', 
   assert.deepEqual(restartCalls, []);
   assert.equal(appState.recovery.restartBlockedReason, 'MISSING_SCOPES');
   assert.equal(appState.recovery.events[0].type, 'RESTART_UNAVAILABLE');
-  assert.equal(appState.recovery.events[0].message, 'No se puede reiniciar ESPHome Controller automaticamente: el token interno de la app no tiene el scope homey.app');
+  assert.equal(appState.recovery.events[0].message, 'No se puede reiniciar ESPHome Controller automaticamente para recuperar el enlace ESP32/ESPHome: el token interno de la app no tiene el scope homey.app (Dispositivo ESPHome Riego no disponible en Homey)');
   assert.deepEqual(triggerCalls, [{
     status: 'RESTART_UNAVAILABLE',
-    message: 'No se puede reiniciar ESPHome Controller automaticamente: el token interno de la app no tiene el scope homey.app',
+    message: 'No se puede reiniciar ESPHome Controller automaticamente para recuperar el enlace ESP32/ESPHome: el token interno de la app no tiene el scope homey.app (Dispositivo ESPHome Riego no disponible en Homey)',
     attempts: 0,
   }]);
 });

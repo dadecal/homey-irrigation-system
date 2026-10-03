@@ -24,6 +24,37 @@ const RESTART_COOLDOWN_MS = 30 * 60 * 1000;
 const MAX_ATTEMPTS_PER_INCIDENT = 3;
 const MAX_EVENTS = 20;
 const RESTART_REQUIRED_SCOPE = 'homey.app';
+const STALE_TELEMETRY_MS = 5 * 60 * 1000;
+const HOMEY_API_ADDRESS = '192.168.2.35';
+
+function availabilityFailureDetails(availability = {}) {
+  switch (availability.reason) {
+    case 'STALE_API_TELEMETRY':
+      return {
+        reason: 'ESP_API_LINK_STALE',
+        message: 'Enlace ESP32/ESPHome Controller sin telemetria nueva',
+      };
+    case 'RAW_UNAVAILABLE':
+      return {
+        reason: 'ESP_RAW_UNAVAILABLE',
+        message: 'Dispositivo ESPHome Riego no disponible en Homey',
+      };
+    case 'RAW_READ_FAILED':
+      return {
+        reason: 'ESP_RAW_READ_FAILED',
+        message: 'No se puede leer el dispositivo ESPHome Riego',
+      };
+    default:
+      return {
+        reason: 'ESP_LINK_UNAVAILABLE',
+        message: 'Conexion ESP32/ESPHome no disponible',
+      };
+  }
+}
+
+function restartRequestMessage(attempt, failure) {
+  return `Reinicio automatico ${attempt}/${MAX_ATTEMPTS_PER_INCIDENT} de ESPHome Controller solicitado para recuperar enlace ESP32/ESPHome: ${failure.message}`;
+}
 
 function initialRecoveryState() {
   return {
@@ -37,6 +68,8 @@ function initialRecoveryState() {
     restartBlockedReason: null,
     restartBlockedTs: 0,
     lastRecoveryTs: 0,
+    lastFailureReason: null,
+    lastFailureMessage: null,
     lastMessage: 'Sin incidencias de conexion',
     events: [],
   };
@@ -66,6 +99,40 @@ function isMissingScopesError(error) {
   return /missing\s+scopes/i.test(String(error?.message || error || ''));
 }
 
+function capabilityValue(raw, capability) {
+  return raw?.capabilitiesObj?.[capability]?.value ?? null;
+}
+
+function rawTelemetry(raw) {
+  const telemetry = {
+    uptime: capabilityValue(raw, 'measure_duration.uptime'),
+    sequence: capabilityValue(raw, 'measure_generic.esp_secuencia_er'),
+    rssi: capabilityValue(raw, 'measure_signal_strength.rssi_wif'),
+    heap: capabilityValue(raw, 'measure_generic.heap_libre'),
+    component: capabilityValue(raw, 'text_sensor.esp_componente_error'),
+    lastError: capabilityValue(raw, 'text_sensor.esp__ltimo_error'),
+    lastClient: capabilityValue(raw, 'text_sensor.esp__ltimo_cliente_a'),
+  };
+
+  return {
+    ...telemetry,
+    signature: JSON.stringify(telemetry),
+  };
+}
+
+function isHomeyApiConnectionError(telemetry) {
+  const text = `${telemetry?.component || ''} ${telemetry?.lastError || ''} ${telemetry?.lastClient || ''}`.toLowerCase();
+  return text.includes('api.connection')
+    && text.includes(HOMEY_API_ADDRESS)
+    && (
+      text.includes('connection_closed')
+      || text.includes('client not connected')
+      || text.includes('reading failed')
+      || text.includes('is unresponsive')
+      || text.includes('disconnecting')
+    );
+}
+
 class RecoveryService {
   constructor({
     homey,
@@ -92,6 +159,7 @@ class RecoveryService {
     this.shadowState = initialRecoveryState();
     this.privilegedApi = null;
     this.privilegedApiToken = null;
+    this.telemetryWatch = null;
   }
 
   start() {
@@ -202,11 +270,47 @@ class RecoveryService {
   }
 
   async rawIsAvailable() {
+    return (await this.rawAvailabilityStatus()).available;
+  }
+
+  async rawAvailabilityStatus(now = this.now()) {
     try {
       const raw = await this.getRawDevice();
-      return raw?.available !== false;
+      if (raw?.available === false) {
+        this.telemetryWatch = null;
+        return { available: false, reason: 'RAW_UNAVAILABLE', raw };
+      }
+
+      const telemetry = rawTelemetry(raw);
+      if (!this.telemetryWatch || this.telemetryWatch.signature !== telemetry.signature) {
+        this.telemetryWatch = {
+          signature: telemetry.signature,
+          changedTs: now,
+          telemetry,
+        };
+        return {
+          available: true,
+          reason: 'RAW_AVAILABLE',
+          raw,
+          telemetry,
+          telemetryStale: false,
+          unchangedMs: 0,
+        };
+      }
+
+      const unchangedMs = Math.max(0, now - Number(this.telemetryWatch.changedTs || now));
+      const telemetryStale = unchangedMs >= STALE_TELEMETRY_MS && isHomeyApiConnectionError(telemetry);
+      return {
+        available: !telemetryStale,
+        reason: telemetryStale ? 'STALE_API_TELEMETRY' : 'RAW_AVAILABLE',
+        raw,
+        telemetry,
+        telemetryStale,
+        unchangedMs,
+      };
     } catch (error) {
-      return false;
+      this.telemetryWatch = null;
+      return { available: false, reason: 'RAW_READ_FAILED', error: error.message };
     }
   }
 
@@ -295,7 +399,8 @@ class RecoveryService {
 
   async status() {
     const mode = await this.getMode();
-    const available = await this.rawIsAvailable();
+    const availability = await this.rawAvailabilityStatus();
+    const available = availability.available;
     const state = mode === MODE.SHADOW ? this.shadowState : await this.getState();
     const apps = Object.values(await this.getApps());
     const candidates = apps
@@ -326,6 +431,7 @@ class RecoveryService {
       checkIntervalMs: CHECK_INTERVAL_MS,
       timerActive: Boolean(this.timer),
       available,
+      availability,
       candidates,
       state,
       lastCheck: this.lastCheck,
@@ -579,7 +685,8 @@ class RecoveryService {
   async performCheck() {
     const now = this.now();
     const mode = await this.getMode();
-    const available = await this.rawIsAvailable();
+    const availability = await this.rawAvailabilityStatus(now);
+    const available = availability.available;
     let state = mode === MODE.SHADOW ? this.shadowState : await this.getState();
 
     if (available) {
@@ -590,10 +697,11 @@ class RecoveryService {
       if (mode === MODE.ACTIVE_COMPAT && (state.consecutiveFailures > 0 || state.awaitingRecovery)) {
         const recoveredAfterRestart = state.awaitingRecovery;
         const message = recoveredAfterRestart
-          ? 'ESPHome Controller ha recuperado la conexion despues del reinicio automatico'
-          : 'La conexion con ESPHome Controller se ha recuperado sin reinicio';
+          ? 'Enlace ESP32/ESPHome recuperado despues del reinicio automatico de ESPHome Controller'
+          : 'Enlace ESP32/ESPHome recuperado sin reinicio';
         const recorded = await this.recordEvent(state, 'RECOVERED', message, now, {
           attempts: state.attemptsInIncident,
+          failureReason: state.lastFailureReason || null,
         });
         state = {
           ...recorded.state,
@@ -605,6 +713,8 @@ class RecoveryService {
           restartBlockedReason: null,
           restartBlockedTs: 0,
           lastRecoveryTs: now,
+          lastFailureReason: null,
+          lastFailureMessage: null,
         };
         await this.setState(state);
         this.logger.log(message);
@@ -637,6 +747,7 @@ class RecoveryService {
         mode,
         shadow: true,
         available,
+        availability,
         failures,
         threshold,
         state: shadowState,
@@ -647,39 +758,44 @@ class RecoveryService {
       ...state,
       consecutiveFailures: failures,
       incidentStartedTs: state.incidentStartedTs || now,
+      lastFailureReason: availabilityFailureDetails(availability).reason,
+      lastFailureMessage: availabilityFailureDetails(availability).message,
     };
 
     if (failures < threshold) {
       await this.setState(state);
       this.logger.log(`Recovery pending: ${failures}/${threshold} comprobaciones fallidas`);
-      return { status: 'PENDING', mode, state, failures, threshold };
+      return { status: 'PENDING', mode, state, failures, threshold, availability };
     }
 
     if (state.attemptsInIncident >= MAX_ATTEMPTS_PER_INCIDENT) {
       if (!state.exhaustedNotified) {
-        const message = `ESPHome Controller sigue desconectado tras ${state.attemptsInIncident} reinicios automaticos`;
+        const failure = availabilityFailureDetails(availability);
+        const message = `${failure.message}; persiste tras ${state.attemptsInIncident} reinicios automaticos de ESPHome Controller`;
         const recorded = await this.recordEvent(state, 'EXHAUSTED', message, now);
         state = { ...recorded.state, exhaustedNotified: true };
         await this.setState(state);
         this.logger.log('Recovery exhausted: intervencion manual necesaria');
-        return { status: 'EXHAUSTED', mode, state, applied: { triggers: recorded.triggers } };
+      return { status: 'EXHAUSTED', mode, state, availability, applied: { triggers: recorded.triggers } };
       }
 
       await this.setState(state);
       this.logger.log('Recovery exhausted: intervencion manual necesaria');
-      return { status: 'EXHAUSTED', mode, state, applied: { triggers: [{ id: 'recovery_event', skipped: true, reason: 'UNCHANGED' }] } };
+      return { status: 'EXHAUSTED', mode, state, availability, applied: { triggers: [{ id: 'recovery_event', skipped: true, reason: 'UNCHANGED' }] } };
     }
 
     const configuredRecoveryToken = await this.hasConfiguredRecoveryToken();
     if (state.restartBlockedReason === 'MISSING_SCOPES' && !configuredRecoveryToken) {
       await this.setState(state);
-      const message = 'ESPHome Controller sigue desconectado, pero Homey no ha concedido permisos para reiniciarlo automaticamente';
+      const failure = availabilityFailureDetails(availability);
+      const message = `${failure.message}; Homey no ha concedido permisos para reiniciar ESPHome Controller automaticamente`;
       this.logger.log(message);
       return {
         status: 'RESTART_UNAVAILABLE',
         mode,
         state,
         reason: 'MISSING_SCOPES',
+        availability,
         applied: {
           triggers: [{ id: 'recovery_event', skipped: true, reason: 'UNCHANGED' }],
         },
@@ -689,7 +805,8 @@ class RecoveryService {
     const api = await this.getApi();
     const apiScopes = this.getApiScopeInfo(api);
     if (apiScopes.restartScopeAvailable === false && !configuredRecoveryToken) {
-      const message = 'No se puede reiniciar ESPHome Controller automaticamente: el token interno de la app no tiene el scope homey.app';
+      const failure = availabilityFailureDetails(availability);
+      const message = `No se puede reiniciar ESPHome Controller automaticamente para recuperar el enlace ESP32/ESPHome: el token interno de la app no tiene el scope homey.app (${failure.message})`;
       const recorded = await this.recordEvent(
         {
           ...state,
@@ -708,6 +825,7 @@ class RecoveryService {
         state: recorded.state,
         reason: 'MISSING_SCOPES',
         apiScopes,
+        availability,
         applied: { triggers: recorded.triggers },
       };
     }
@@ -715,7 +833,7 @@ class RecoveryService {
     if (state.lastRestartTs > 0 && now - state.lastRestartTs < RESTART_COOLDOWN_MS) {
       await this.setState(state);
       this.logger.log('Recovery cooldown activo');
-      return { status: 'COOLDOWN', mode, state };
+      return { status: 'COOLDOWN', mode, state, availability };
     }
 
     let controller;
@@ -725,16 +843,18 @@ class RecoveryService {
       const message = `No se puede reiniciar ESPHome Controller: ${error.message}`;
       const recorded = await this.recordEvent(state, 'CONFIG_ERROR', message, now);
       this.logger.log(message);
-      return { status: 'CONFIG_ERROR', mode, state: recorded.state, applied: { triggers: recorded.triggers } };
+      return { status: 'CONFIG_ERROR', mode, state: recorded.state, availability, applied: { triggers: recorded.triggers } };
     }
 
     const attempt = state.attemptsInIncident + 1;
-    const requestedMessage = `Reinicio automatico ${attempt}/${MAX_ATTEMPTS_PER_INCIDENT} de ESPHome Controller solicitado`;
+    const failure = availabilityFailureDetails(availability);
+    const requestedMessage = restartRequestMessage(attempt, failure);
     state = appendEvent(state, 'RESTART_REQUESTED', requestedMessage, now, {
       appId: controller.id,
       appVersion: controller.version || 'unknown',
       engineState,
       attempt,
+      failureReason: failure.reason,
     });
     state = {
       ...state,
@@ -751,7 +871,7 @@ class RecoveryService {
       const restart = await this.restartControllerApp(controller);
       const triggers = await this.triggerEvent('RESTART_REQUESTED', requestedMessage, state);
       this.logger.log(requestedMessage);
-      return { status: 'RESTART_REQUESTED', mode, state, restart, applied: { triggers } };
+      return { status: 'RESTART_REQUESTED', mode, state, restart, availability, applied: { triggers } };
     } catch (error) {
       const failedAt = this.now();
       const missingScopes = isMissingScopesError(error);
@@ -772,7 +892,7 @@ class RecoveryService {
         { attempt },
       );
       this.logger.log(message);
-      return { status: eventType, mode, state: recorded.state, applied: { triggers: recorded.triggers } };
+      return { status: eventType, mode, state: recorded.state, availability, applied: { triggers: recorded.triggers } };
     }
   }
 }
@@ -793,5 +913,7 @@ module.exports = {
     MAX_ATTEMPTS_PER_INCIDENT,
     MAX_EVENTS,
     RESTART_REQUIRED_SCOPE,
+    STALE_TELEMETRY_MS,
+    HOMEY_API_ADDRESS,
   },
 };

@@ -82,14 +82,18 @@ sensor:
         pullup: true
     name: "Flujo Línea ${line}"
     id: l${line}_flow_lpm
-    internal: true
+    entity_category: diagnostic
     unit_of_measurement: "L/min"
+    accuracy_decimals: 3
     update_interval: 1s
     filters:
       - multiply: !lambda 'return 1.0f / ${pulses_per_liter};'
     total:
       id: l${line}_total_pulses
-      internal: true
+      name: "L${line} Pulsos totales"
+      entity_category: diagnostic
+      unit_of_measurement: "pulsos"
+      accuracy_decimals: 0
 
   # Homey necesita este valor únicamente al iniciar y finalizar el ciclo.
   - platform: template
@@ -205,6 +209,14 @@ binary_sensor:
       if (!id(l${line}_flow_lpm).has_state()) return false;
       const float flow = id(l${line}_flow_lpm).state;
       if (isnan(flow) || isinf(flow)) return false;
+      const bool any_relay_active =
+        id(relay_l1).state ||
+        id(relay_l2).state ||
+        id(relay_l3).state ||
+        id(relay_l4).state ||
+        id(relay_l5).state ||
+        id(relay_l6).state;
+      if (any_relay_active) return false;
       if (id(relay_l${line}).state) return false;
       const uint32_t leak_ignore_ms =
         static_cast<uint32_t>(${leak_ignore_after_relay_off_seconds}) * 1000u;

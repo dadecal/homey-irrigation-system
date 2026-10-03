@@ -132,6 +132,9 @@ cutover:
   actual;
 * Health no reemite `health_transition` para el mismo error accionable cuando
   solo cambian warnings no accionables de ESPHome;
+* Health emite `ENGINE_READY_TO_RESUME` una unica vez cuando una interrupcion
+  del motor pasa a `READY_TO_RESUME` con cola pendiente, sin auto-reanudar el
+  riego;
 * `MigrationReadinessService` mantiene `readyToActivateEngine=false` mientras
   el motor nativo no declare soporte activo real sin dependencia de Logic.
 
@@ -447,9 +450,8 @@ Resultado esperado:
 
 No aumenta:
 
-* litros acumulados
-* tiempo acumulado
-* contador
+* litros totales del ultimo programa
+* tiempo total del ultimo programa
 
 ⸻
 
@@ -461,6 +463,12 @@ Verificar:
 * sector
 * duración
 * litros
+
+En Rama 2, `Ultima duracion` y `Ultimos litros` representan la ultima
+ejecucion de sector. Los campos `Duracion total ultimo programa` y
+`Litros totales ultimo programa` deben sumar los sectores consecutivos de la
+ultima ejecucion `SCHEDULER`; no son acumulados absolutos historicos. El campo
+`Numero de riegos` esta retirado.
 
 ⸻
 
@@ -543,6 +551,29 @@ Simular indisponibilidad del dispositivo `Riego` y comprobar:
 * nunca modifica relés, motor ni cola;
 * cada evento genera como máximo una notificación.
 
+Simular tambien que Homey devuelve el device `Riego` como disponible pero con
+telemetria ESP congelada (`uptime`, secuencia de error, RSSI y ultimo cliente
+sin cambios) y ultimo error `api.connection` contra `192.168.2.35`. Recovery
+debe tratarlo como fallo tras la ventana de telemetria obsoleta y aplicar el
+mismo umbral de reinicio seguro, sin tocar relés, motor ni cola.
+
+En esos casos, verificar que Recovery separa causa y accion:
+
+* `availability.reason=STALE_API_TELEMETRY` debe persistir
+  `lastFailureReason=ESP_API_LINK_STALE`;
+* el mensaje de evento debe hablar de recuperar el enlace ESP32/ESPHome, no de
+  una caida directa de ESPHome Controller;
+* `RESTART_REQUESTED` puede seguir reiniciando ESPHome Controller como accion
+  de recuperacion, pero debe incluir la causa real observada.
+
+Tras una instalacion limpia o perdida de settings, antes de reactivar
+`engine=ACTIVE_COMPAT` hay que ejecutar `/migration/readiness/check` y verificar
+que permite la activacion con Health `OK`, StatusSync retirado, RAW disponible,
+motor `IDLE`, sector `0`, cola vacia y reles apagados. `StatusSyncService`
+retirado (`retired=true`) no debe bloquear la activacion de motor por
+`rawAvailable=null`; Health en `ACTIVE_COMPAT` y `OK` tampoco debe depender de
+comparaciones legacy contra estado publico antiguo.
+
 El Flow `Riego - Supervisión hardware cada minuto` debe permanecer
 deshabilitado mientras `HealthService` este activo en Rama 2. Recovery corre
 dentro de la app v2 con timer interno; el script antiguo
@@ -556,6 +587,28 @@ deshabilitado. Las notificaciones de Recovery deben salir por
 
 ⸻
 
+4.3 Recuperacion WiFi ESP32
+
+Validar el firmware ESP32 antes de OTA con:
+
+* `esphome config Riego_Homey.yaml`;
+* version publicada `1.0.10`;
+* `post_connect_roaming: true` presente en la configuracion efectiva;
+* umbral de recuperacion WiFi documentado en `-80 dBm` y `2` comprobaciones.
+
+Tras instalar la build por OTA, comprobar sin abrir agua ni accionar reles:
+
+* Homey mantiene el motor en `IDLE`;
+* los seis reles RAW permanecen apagados;
+* el firmware reporta `1.0.10`;
+* `RSSI WiFi Riego` publica un valor reciente;
+* si el RSSI queda sostenidamente bajo, el log ESPHome registra
+  `wifi.roaming` antes de reciclar la interfaz WiFi;
+* durante el reciclado WiFi no se generan ordenes de riego ni cambios de
+  estado de motor/cola.
+
+⸻
+
 5. Device Capabilities
 
 Verificar:
@@ -566,6 +619,12 @@ Riego Manual
 * Duración
 * Información
 * Tiempo restante
+* Si un arranque falla porque ESPHome Controller no acepta comandos, debe
+  quedar visible el mensaje `ESPHome Controller desconectado, no se puede
+  iniciar riego` y el interruptor debe volver a apagado.
+* Los devices nativos v2 deben marcarse disponibles al inicializar y al
+  proyectar datos correctamente, para evitar el aviso generico de Homey de
+  dispositivo no detectado en dispositivos virtuales propios.
 
 ⸻
 

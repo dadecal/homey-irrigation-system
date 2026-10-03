@@ -2,8 +2,8 @@
   "type": "number",
   "icon": "/assets/capability-icons/water.svg",
   "title": {
-    "en": "Accumulated water",
-    "es": "Litros acumulados"
+    "en": "Last program total water",
+    "es": "Litros totales ultimo programa"
   },
   "units": {
     "en": "L",

@@ -24,7 +24,6 @@ const HISTORY_CAP = {
   sectorDurationMin1: 'measure_devicecapabilities_number.number1',
   sectorLiters1: 'measure_devicecapabilities_number.number2',
   sectorAvgFlow1: 'measure_devicecapabilities_number.number3',
-  wateringCount: 'measure_devicecapabilities_number.number22',
   accumulatedDurationMin: 'measure_devicecapabilities_number.number23',
 };
 
@@ -70,9 +69,8 @@ function baseHistoryCapabilities() {
     [HISTORY_CAP.sectorDurationMin1]: capability(6),
     [HISTORY_CAP.sectorLiters1]: capability(0),
     [HISTORY_CAP.sectorAvgFlow1]: capability(0),
-    [HISTORY_CAP.accumulatedLiters]: capability(1507),
-    [HISTORY_CAP.wateringCount]: capability(90),
-    [HISTORY_CAP.accumulatedDurationMin]: capability(1507),
+    [HISTORY_CAP.accumulatedLiters]: capability(0),
+    [HISTORY_CAP.accumulatedDurationMin]: capability(6),
   };
 }
 
@@ -84,7 +82,6 @@ function nativeHistoryValuesFromCapabilities(historyCapabilities = {}) {
     [NATIVE_HISTORY_CAP.totalDurationMin]: historyCapabilities[HISTORY_CAP.totalDurationMin]?.value ?? null,
     [NATIVE_HISTORY_CAP.totalWaterLiters]: historyCapabilities[HISTORY_CAP.totalWaterLiters]?.value ?? null,
     [NATIVE_HISTORY_CAP.accumulatedLiters]: historyCapabilities[HISTORY_CAP.accumulatedLiters]?.value ?? 0,
-    [NATIVE_HISTORY_CAP.wateringCount]: historyCapabilities[HISTORY_CAP.wateringCount]?.value ?? 0,
     [NATIVE_HISTORY_CAP.accumulatedDurationMin]: historyCapabilities[HISTORY_CAP.accumulatedDurationMin]?.value ?? 0,
     ...Object.fromEntries(Object.entries(NATIVE_HISTORY_CAP.sectorLastWatering).map(([sector, capability]) => [
       capability,
@@ -265,7 +262,7 @@ test('keeps an app-state projected event idempotent in ACTIVE_COMPAT mode', asyn
   assert.deepEqual(stateWrites, []);
 });
 
-test('reconciles native accumulated liters from stored app-state projection', async () => {
+test('recomputes last program totals instead of preserving stored accumulated values', async () => {
   const { service, capabilityWrites, stateWrites } = createService({
     mode: MODE.ACTIVE_COMPAT,
     appStateLastProjectedEventId: '1784323620295-1',
@@ -273,7 +270,6 @@ test('reconciles native accumulated liters from stored app-state projection', as
       eventId: '1784323620295-1',
       expected: {
         [HISTORY_CAP.accumulatedLiters]: 1579.76,
-        [HISTORY_CAP.wateringCount]: 90,
         [HISTORY_CAP.accumulatedDurationMin]: 1507,
       },
     },
@@ -291,7 +287,7 @@ test('reconciles native accumulated liters from stored app-state projection', as
   assert(capabilityWrites.some(write => (
     write.device === DEVICES.nativeHistory
     && write.capabilityId === NATIVE_HISTORY_CAP.accumulatedLiters
-    && write.value === 1579.76
+    && write.value === 0
   )));
 });
 
@@ -310,11 +306,58 @@ test('calculates what a pending history event would project', async () => {
   assert.equal(projection.alreadyProjected, false);
   assert.equal(projection.wouldProject, true);
   assert.equal(projection.expected[HISTORY_CAP.lastWatering], 'S1 · 10 L · 5 min · timeout');
-  assert.equal(projection.expected[HISTORY_CAP.accumulatedLiters], 1517);
-  assert.equal(projection.expected[HISTORY_CAP.wateringCount], 91);
-  assert.equal(projection.expected[HISTORY_CAP.accumulatedDurationMin], 1512);
+  assert.equal(projection.expected[HISTORY_CAP.accumulatedLiters], 10);
+  assert.equal(projection.expected[HISTORY_CAP.accumulatedDurationMin], 5);
   assert.equal(projection.comparison.matchesNativeHistoryDevice, false);
   assert.deepEqual(writes, []);
+});
+
+test('summarizes the last scheduler program separately from the last sector execution', async () => {
+  const { service } = createService({
+    historyEntries: [
+      latestEntry({
+        id: '1784326200000-3',
+        sector: 3,
+        source: 'SCHEDULER',
+        startTs: 1784325900000,
+        plannedEndTs: 1784326200000,
+        endTs: 1784326200000,
+        plannedDurationMin: 5,
+        durationRealMin: 5,
+        liters: 30,
+      }),
+      latestEntry({
+        id: '1784325900000-2',
+        sector: 2,
+        source: 'SCHEDULER',
+        startTs: 1784325600000,
+        plannedEndTs: 1784325900000,
+        endTs: 1784325900000,
+        plannedDurationMin: 5,
+        durationRealMin: 5,
+        liters: 20,
+      }),
+      latestEntry({
+        id: '1784325600000-1',
+        sector: 1,
+        source: 'SCHEDULER',
+        startTs: 1784325300000,
+        plannedEndTs: 1784325600000,
+        endTs: 1784325600000,
+        plannedDurationMin: 5,
+        durationRealMin: 5,
+        liters: 10,
+      }),
+    ],
+  });
+
+  const projection = await service.check();
+
+  assert.equal(projection.expected[HISTORY_CAP.totalWaterLiters], 30);
+  assert.equal(projection.expected[HISTORY_CAP.totalDurationMin], 5);
+  assert.equal(projection.expected[HISTORY_CAP.accumulatedLiters], 60);
+  assert.equal(projection.expected[HISTORY_CAP.accumulatedDurationMin], 15);
+  assert.deepEqual(projection.resolved.lastRun.sectors, [3, 2, 1]);
 });
 
 test('projects a pending event and advances app-state history idempotency in ACTIVE_COMPAT mode', async () => {
@@ -347,7 +390,7 @@ test('projects a pending event and advances app-state history idempotency in ACT
   )));
   assert(capabilityWrites.some(write => (
     write.capabilityId === NATIVE_HISTORY_CAP.accumulatedLiters
-    && write.value === 1517
+    && write.value === 10
   )));
 });
 
@@ -412,7 +455,6 @@ test('projects history to a registered native history device', async () => {
       NATIVE_HISTORY_CAP.totalDurationMin,
       NATIVE_HISTORY_CAP.totalWaterLiters,
       NATIVE_HISTORY_CAP.accumulatedLiters,
-      NATIVE_HISTORY_CAP.wateringCount,
       NATIVE_HISTORY_CAP.accumulatedDurationMin,
       ...Object.values(NATIVE_HISTORY_CAP.sectorLastWatering),
       ...Object.values(NATIVE_HISTORY_CAP.sectorDurationMin),
@@ -468,7 +510,6 @@ test('projects to native history and advances app-state when native history devi
       NATIVE_HISTORY_CAP.totalDurationMin,
       NATIVE_HISTORY_CAP.totalWaterLiters,
       NATIVE_HISTORY_CAP.accumulatedLiters,
-      NATIVE_HISTORY_CAP.wateringCount,
       NATIVE_HISTORY_CAP.accumulatedDurationMin,
       ...Object.values(NATIVE_HISTORY_CAP.sectorLastWatering),
       ...Object.values(NATIVE_HISTORY_CAP.sectorDurationMin),
@@ -476,9 +517,8 @@ test('projects to native history and advances app-state when native history devi
       ...Object.values(NATIVE_HISTORY_CAP.sectorAvgFlow),
     ].map(capabilityId => [capabilityId, 0]),
   );
-  nativeValues[NATIVE_HISTORY_CAP.accumulatedLiters] = 1507;
-  nativeValues[NATIVE_HISTORY_CAP.wateringCount] = 90;
-  nativeValues[NATIVE_HISTORY_CAP.accumulatedDurationMin] = 1507;
+  nativeValues[NATIVE_HISTORY_CAP.accumulatedLiters] = 0;
+  nativeValues[NATIVE_HISTORY_CAP.accumulatedDurationMin] = 0;
   const nativeDevice = {
     getData() {
       return { id: NATIVE_HISTORY_DEVICE_DATA_ID };
@@ -515,7 +555,7 @@ test('projects to native history and advances app-state when native history devi
   assert.deepEqual(capabilityWrites, []);
   assert(nativeWrites.some(write => (
     write.capabilityId === NATIVE_HISTORY_CAP.accumulatedLiters
-    && write.value === 1517
+    && write.value === 10
   )));
 });
 

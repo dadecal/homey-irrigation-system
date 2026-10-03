@@ -4,6 +4,14 @@ esphome:
   # ESPHome/PlatformIO 2026 rechaza rutas de build con espacios. El repo vive
   # en "Homey Irrigation System", así que compilamos fuera del árbol del repo.
   build_path: /private/tmp/esphome-riego-build
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          id(esp_error_level).publish_state("OK");
+          id(esp_error_component).publish_state("");
+          id(esp_error_message).publish_state("");
+          id(esp_error_sequence).publish_state(id(esp_error_sequence_value));
 
 esp32:
   board: esp32dev
@@ -22,6 +30,10 @@ wifi:
   # Diagnóstico ESPHome Controller: desactiva el ahorro de energía WiFi para
   # descartar desconexiones provocadas por latencia/sleep del radio.
   power_save_mode: none
+  # En redes mesh, el ESP32 puede asociarse a un nodo lejano tras un microcorte.
+  # ESPHome 2026 lo activa por defecto, pero lo dejamos explícito porque forma
+  # parte de la estrategia de recuperación de conectividad.
+  post_connect_roaming: true
 
   on_connect:
     then:
@@ -110,6 +122,22 @@ logger:
             return;
           }
 
+          // Recomendaciones de optimizacion emitidas por ESPHome al arrancar.
+          // No describen un fallo operativo del riego y no deben activar Health.
+          if (current_tag == "app" &&
+              (current_message.find("Chip rev >= 3.0 detected") != std::string::npos ||
+               current_message.find("Bootloader supports SRAM1 as IRAM") != std::string::npos)) {
+            return;
+          }
+
+          // El componente WiFi puede marcar brevemente warning durante el
+          // escaneo de redes al arrancar. Es ruido de inicializacion, no una
+          // incidencia hidraulica ni una desconexion de Homey.
+          if (current_tag == "component" &&
+              current_message.find("wifi set Warning flag: scanning for networks") != std::string::npos) {
+            return;
+          }
+
           if (current_message.size() > 160) {
             current_message.resize(160);
           }
@@ -149,6 +177,53 @@ interval:
             - "id(wifi_rssi).has_state() ? id(wifi_rssi).state : NAN"
             - "id(uptime_seconds).has_state() ? id(uptime_seconds).state : NAN"
             - "id(reset_reason).has_state() ? id(reset_reason).state.c_str() : \"unknown\""
+      - lambda: |-
+          if (!id(wifi_rssi).has_state()) {
+            id(wifi_low_rssi_checks) = 0;
+            return;
+          }
+
+          const float rssi = id(wifi_rssi).state;
+          if (isnan(rssi) || isinf(rssi)) {
+            id(wifi_low_rssi_checks) = 0;
+            return;
+          }
+
+          if (rssi < ${wifi_roam_rssi_threshold}) {
+            if (id(wifi_low_rssi_checks) < 255) {
+              id(wifi_low_rssi_checks)++;
+            }
+            ESP_LOGW(
+              "wifi.roaming",
+              "RSSI bajo %.1f dBm (%u/%u); se solicitara roaming si persiste",
+              rssi,
+              id(wifi_low_rssi_checks),
+              (uint8_t) ${wifi_roam_consecutive_checks}
+            );
+          } else {
+            if (id(wifi_low_rssi_checks) > 0) {
+              ESP_LOGI(
+                "wifi.roaming",
+                "RSSI recuperado %.1f dBm; contador de roaming reiniciado",
+                rssi
+              );
+            }
+            id(wifi_low_rssi_checks) = 0;
+          }
+      - if:
+          condition:
+            lambda: |-
+              return id(wifi_low_rssi_checks) >= ${wifi_roam_consecutive_checks};
+          then:
+            - logger.log:
+                level: WARN
+                tag: "wifi.roaming"
+                format: "RSSI bajo persistente; reciclando interfaz WiFi para buscar mejor nodo mesh"
+            - wifi.disable:
+            - delay: 5s
+            - wifi.enable:
+            - lambda: |-
+                id(wifi_low_rssi_checks) = 0;
 
 # Enable Home Assistant API
 api:
@@ -196,7 +271,7 @@ web_server:
 
 #Irrigation specific vars
 substitutions:
-  firmware_version: "1.0.6"
+  firmware_version: "1.0.10"
   hardware_contract_name: "irrigation-hw-api"
   hardware_contract_version: "1.0.0"
   # Calibración de caudal por sector. Los valores representan pulsos por litro:
@@ -222,6 +297,12 @@ substitutions:
   # Barrera física independiente de Homey. Ningún sector debería consumir
   # más de 300 L en un único riego; si se supera, se fuerza el cierre.
   max_cycle_liters: "300.0"
+  # Recuperacion WiFi mesh. Si el RSSI queda por debajo de este umbral durante
+  # varios chequeos consecutivos, el firmware pide a ESPHome que busque un AP
+  # mejor con el mismo SSID reciclando la interfaz WiFi. No reinicia el ESP32
+  # ni modifica reles.
+  wifi_roam_rssi_threshold: "-80.0"
+  wifi_roam_consecutive_checks: "2"
   # Protección térmica
   # temp_protection_c: umbral operativo sobre la temperatura estimada del chip.
   # Con DHT20 válido se calcula como Temperatura Riego + temp_box_offset_c.
@@ -264,6 +345,11 @@ globals:
 
   - id: irrigation_last_relay_off_ms
     type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: wifi_low_rssi_checks
+    type: uint8_t
     restore_value: no
     initial_value: "0"
 

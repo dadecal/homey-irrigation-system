@@ -20,6 +20,7 @@ function createNativeDevice(initialValues = {}) {
 
   return {
     values,
+    availableSetCount: 0,
     data: { id: 'irrigation_manual' },
     hasCapability(capability) {
       return Object.prototype.hasOwnProperty.call(values, capability);
@@ -29,6 +30,9 @@ function createNativeDevice(initialValues = {}) {
     },
     async applyNativeProjection(projection) {
       Object.assign(values, projection);
+    },
+    async setAvailable() {
+      this.availableSetCount += 1;
     },
     getData() {
       return this.data;
@@ -93,6 +97,41 @@ test('manual device start sends native sector and duration to the engine', async
   assert.deepEqual(calls, [{ action: 'startManual', input: { sector: 4, duration: 7 } }]);
   assert.equal(result.controlsHardwareDirectly, true);
   assert.equal(result.writesOperationalVariables, false);
+});
+
+test('manual projection marks the native device as available', async () => {
+  const native = createNativeDevice();
+  const service = createService();
+
+  await service.registerDevice(native);
+
+  assert(native.availableSetCount > 0);
+});
+
+test('manual start failure from disconnected ESPHome Controller is shown on the device', async () => {
+  const native = createNativeDevice({ sector: 2, duration: 1, onoff: false });
+  const service = createService({
+    engineService: {
+      async startManual() {
+        return {
+          writesOperationalVariables: false,
+          controlsHardware: true,
+          execution: {
+            failed: true,
+            errorCode: 'CONTROLLER_COMMAND_UNAVAILABLE',
+            error: 'Cannot send command: client not connected',
+          },
+        };
+      },
+    },
+  });
+
+  await service.registerDevice(native);
+  const result = await service.setOnOff(true);
+
+  assert.equal(result.message, constants.CONTROLLER_UNAVAILABLE_MESSAGE);
+  assert.equal(native.values[CAP.onoff], false);
+  assert.equal(native.values[CAP.message], constants.CONTROLLER_UNAVAILABLE_MESSAGE);
 });
 
 test('manual device stop sends a native stop to the engine', async () => {

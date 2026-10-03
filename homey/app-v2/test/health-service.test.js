@@ -426,6 +426,67 @@ test('does not re-notify the same actionable incident when only non-actionable w
   }]);
 });
 
+test('does not re-notify an unconfirmed stop when ESP connectivity flaps', async () => {
+  const persistedHealth = {
+    status: 'ERROR',
+    issues: [{
+      code: 'ENGINE_STOP_UNCONFIRMED',
+      severity: 'ERROR',
+      component: 'Motor',
+      message: 'Riego interrumpido: no se ha confirmado el cierre de la electroválvula del sector 3',
+      firstSeenTs: NOW - 60_000,
+      lastSeenTs: NOW - 60_000,
+      sector: 3,
+      stopReason: 'error',
+    }],
+    telemetry: {
+      lastEspSequence: 41,
+    },
+  };
+  const { service, triggerCalls } = createService({
+    mode: 'ACTIVE_COMPAT',
+    engineMode: 'ACTIVE_COMPAT',
+    appState: {
+      version: 1,
+      updatedTs: NOW - 60_000,
+      health: persistedHealth,
+      history: {
+        lastProjectedEventId: null,
+        lastProjection: null,
+      },
+      engine: {
+        state: 'ERROR',
+        activeSector: 3,
+        startTs: NOW - 15 * 60_000,
+        endTs: 0,
+        source: 'SCHEDULER',
+        stopReason: 'error',
+        queue: [{ sector: 4, duration: 10, source: 'SCHEDULER' }],
+        history: [],
+        lastTickTs: NOW - 30_000,
+      },
+      events: [],
+    },
+    raw: rawDevice({}, false),
+  });
+
+  const health = await service.check();
+
+  assert.equal(health.status, 'OFFLINE');
+  assert.equal(health.changed, true);
+  assert.equal(health.notificationChanged, false);
+  assert.deepEqual(health.issues.map(issue => issue.code), [
+    'ESP_OFFLINE',
+    'ENGINE_STOP_UNCONFIRMED',
+  ]);
+  assert.deepEqual(triggerCalls, []);
+  assert.deepEqual(health.applied.triggers, [{
+    id: 'health_transition',
+    skipped: true,
+    reason: 'NOT_ACTIONABLE',
+  }]);
+});
+
 test('keeps persisted health when the native health trigger fails', async () => {
   const { service, writes } = createService({
     mode: 'ACTIVE_COMPAT',
@@ -565,6 +626,81 @@ test('detects unconfirmed engine stop from engine state', async () => {
   assert.deepEqual(health.issues.map(issue => issue.code), ['ENGINE_STOP_UNCONFIRMED']);
   assert.equal(health.issues[0].sector, 2);
   assert.equal(health.issues[0].stopReason, 'manual_timeout');
+});
+
+test('notifies when an interrupted engine is ready to resume pending queue', async () => {
+  const { service, triggerCalls } = createService({
+    mode: 'ACTIVE_COMPAT',
+    engineMode: 'ACTIVE_COMPAT',
+    appState: {
+      version: 1,
+      updatedTs: 0,
+      health: {
+        status: 'ERROR',
+        issues: [{
+          code: 'ENGINE_STOP_UNCONFIRMED',
+          severity: 'ERROR',
+          component: 'Motor',
+          message: 'Riego interrumpido',
+          firstSeenTs: NOW - 60_000,
+          lastSeenTs: NOW - 60_000,
+        }],
+        telemetry: {
+          lastEspSequence: 0,
+        },
+      },
+      history: { lastProjectedEventId: null, lastProjection: null },
+      engine: {
+        state: 'ERROR',
+        activeSector: 3,
+        startTs: NOW - 120_000,
+        endTs: 0,
+        source: 'SCHEDULER',
+        stopReason: 'watchdog',
+        queue: [{
+          id: 'pending-4',
+          createdTs: NOW - 120_000,
+          sector: 4,
+          duration: 15,
+          source: 'SCHEDULER',
+        }],
+        history: [],
+        lastTickTs: NOW - 30_000,
+        interruption: {
+          version: 1,
+          status: 'READY_TO_RESUME',
+          sector: 3,
+          source: 'SCHEDULER',
+          startTs: NOW - 120_000,
+          plannedEndTs: NOW - 60_000,
+          detectedTs: NOW - 60_000,
+          reason: 'raw_unavailable',
+          message: 'Conexion recuperada',
+          pendingQueue: [],
+          historyEntryId: 'history-3',
+        },
+      },
+      events: [],
+    },
+  });
+
+  const health = await service.check();
+
+  assert.equal(health.status, 'ERROR');
+  assert.deepEqual(health.issues.map(issue => issue.code), ['ENGINE_READY_TO_RESUME']);
+  assert.equal(health.issues[0].sector, 3);
+  assert.equal(health.issues[0].pendingQueueLength, 1);
+  assert.equal(
+    health.summary,
+    'ERROR - Riego recuperado: queda 1 sector pendiente; reanudar o cancelar desde la app',
+  );
+  assert.deepEqual(triggerCalls, [{
+    status: 'ERROR',
+    message: 'ERROR - Riego recuperado: queda 1 sector pendiente; reanudar o cancelar desde la app',
+    issueCodes: 'ENGINE_READY_TO_RESUME',
+  }]);
+  assert.equal(health.telemetry.interruptionStatus, 'READY_TO_RESUME');
+  assert.equal(health.telemetry.pendingQueueLength, 1);
 });
 
 test('detects ESPHome telemetry and hydraulic warnings', async () => {

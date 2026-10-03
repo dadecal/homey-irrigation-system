@@ -127,17 +127,18 @@ Es una representación del estado interno.
 
 Histórico de Riego
 
-Representa el histórico agregado del sistema.
+Representa el histórico proyectado del sistema.
 
 Contiene:
 
-* Último riego
+* Última ejecución de sector
 * Último riego por sector
-* Consumos acumulados
-* Número de riegos
-* Tiempo acumulado
+* Litros totales del último programa
+* Duración total del último programa
 
-Toda la información procede del motor.
+Toda la información procede del motor. El motor persiste eventos por sector;
+el resumen del último programa se deriva agrupando sectores consecutivos de la
+última ejecución programada.
 
 Nunca genera datos propios.
 

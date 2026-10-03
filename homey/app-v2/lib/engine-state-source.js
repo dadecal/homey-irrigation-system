@@ -10,6 +10,9 @@ function normalizeEngine(engine = {}) {
     stopReason: String(engine.stopReason || 'none'),
     queue: Array.isArray(engine.queue) ? engine.queue : [],
     history: Array.isArray(engine.history) ? engine.history : [],
+    interruption: engine.interruption && typeof engine.interruption === 'object'
+      ? engine.interruption
+      : null,
     lastTickTs: Number(engine.lastTickTs) || 0,
   };
 }

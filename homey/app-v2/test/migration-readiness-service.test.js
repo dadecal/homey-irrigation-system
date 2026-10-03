@@ -298,3 +298,38 @@ test('allows engine activation precheck when all migrated services and hardware 
   assert.equal(precheck.readiness.readyToActivateEngine, true);
   assert.equal(precheck.readiness.safeToDisableTechnicalFlows, false);
 });
+
+test('allows engine activation when active Health is OK and StatusSync is retired', async () => {
+  const control = createDefaultMigrationControl();
+  control.services[SERVICE.SCHEDULER] = MODE.ACTIVE_COMPAT;
+  control.services[SERVICE.HEALTH] = MODE.ACTIVE_COMPAT;
+  control.services[SERVICE.STATUS_SYNC] = MODE.ACTIVE_COMPAT;
+  control.services[SERVICE.HISTORY] = MODE.ACTIVE_COMPAT;
+  control.services[SERVICE.RECOVERY] = MODE.ACTIVE_COMPAT;
+
+  const service = createReadinessService({
+    control,
+    schedulerStatus: {
+      mode: MODE.ACTIVE_COMPAT,
+      canEmitProgramRequests: true,
+    },
+    health: {
+      mode: MODE.ACTIVE_COMPAT,
+      status: 'OK',
+      issues: [],
+      comparison: {
+        matchesPublicHealth: false,
+      },
+    },
+    statusSync: {
+      mode: MODE.ACTIVE_COMPAT,
+      retired: true,
+      rawAvailable: null,
+    },
+  });
+
+  const precheck = await service.checkEngineActivation();
+
+  assert.equal(precheck.allowed, true);
+  assert.deepEqual(precheck.blockers, []);
+});

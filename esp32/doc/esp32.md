@@ -85,6 +85,14 @@ Los sensores Hall trabajan a 5V.
 El DHT20 se alimenta desde 3.3V para mantener el bus I2C en niveles seguros
 para el ESP32. La masa es común con la fuente de 5V.
 
+Desde la validacion fisica del 2026-09-05, las senales de caudal pasan por un
+modulo optoacoplador de 8 canales en modo NPN para aislar la salida de los
+sensores de 5V de las entradas GPIO del ESP32. La entrada del opto usa COM a
++5V y cada senal amarilla de caudalimetro a su canal `IN-0X`. La salida usa VCC
+a 3.3V del ESP32, GND comun y `OUT-0X` al GPIO de la linea. Es imprescindible
+que el rail de 3.3V del lado de salida este bien conectado; una conexion
+deficiente deja los LED debiles y puede producir lecturas intermitentes.
+
 ⸻
 
 4. Electroválvulas
@@ -190,6 +198,12 @@ desde los pulsos acumulados del caudalímetro y fuerza el cierre si supera
 `300 L`. El evento se registra como `irrigation.safety` porque se considera
 fuga probable o fallo hidráulico grave.
 
+Nota de diagnostico fisico: al cerrar el agua, un caudalimetro Hall puede
+quedar con la salida en nivel bajo si el rotor se detiene en la posicion activa
+del iman. En el opto esto puede dejar el LED del canal encendido aunque no haya
+flujo. No debe interpretarse como fuga por si solo; la evidencia de flujo es la
+conmutacion y el avance de pulsos durante el paso de agua.
+
 ⸻
 
 7. Calibración
@@ -274,7 +288,40 @@ Las acciones de recuperación pertenecen al motor Irrigation.js.
 
 ⸻
 
-11. Detección de fugas
+11. Recuperación WiFi mesh
+
+Desde firmware `1.0.10`, el ESP32 incluye una mitigacion local para redes
+WiFi mesh en las que el equipo puede quedar asociado a un nodo lejano tras un
+microcorte electrico o una reconvergencia de la malla.
+
+Configuracion aplicada:
+
+* `power_save_mode: none`;
+* `post_connect_roaming: true`;
+* umbral de RSSI bajo: `-80 dBm`;
+* comprobacion cada `5 min`;
+* accion tras `2` comprobaciones consecutivas por debajo del umbral.
+
+Cuando se cumple esa condicion, el firmware registra el evento con tag
+`wifi.roaming` y recicla solo la interfaz WiFi mediante `wifi.disable` seguido
+de `wifi.enable`. No reinicia el ESP32, no modifica reles, no altera contadores
+de riego y no sustituye al mecanismo de recuperacion de Homey.
+
+La intencion es diferenciar dos fallos:
+
+* ESPHome Controller caido o no disponible en Homey, que sigue siendo
+  responsabilidad de `RecoveryService`;
+* ESP32 vivo pero asociado a un nodo mesh con mala senal, que debe intentar
+  recuperar enlace localmente antes de que Homey tenga que intervenir.
+
+Evidencia que motivo el cambio: el ESP32 respondia a API/web pero con RSSI
+aproximado de `-91 dBm`, perdida de paquetes y telemetria congelada hacia
+Homey. Tras reiniciar el ESP32, el RSSI paso a unos `-53 dBm`, indicando una
+asociacion mejor dentro de la misma red.
+
+⸻
+
+12. Detección de fugas
 
 ESPHome detecta flujo cuando ningún relé está activo.
 
@@ -297,7 +344,7 @@ En versiones futuras podrá:
 
 ⸻
 
-12. Límite máximo de volumen por sector
+13. Límite máximo de volumen por sector
 
 ESPHome aplica una barrera física local independiente de Homey:
 
@@ -312,7 +359,7 @@ es cerrar la electroválvula ante una condición física anómala.
 
 ⸻
 
-13. Integración con Homey
+14. Integración con Homey
 
 La comunicación utiliza la integración oficial de ESPHome.
 

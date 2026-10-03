@@ -1,0 +1,3 @@
+237b98a1b6da702e8088a83a218a6dc03915ad4bbdc3a084a3678a5bff457361  dist/releases/v2.0.24/riego-esp32-1.0.10.ota.bin
+dd2441933c5f70125672e021a8b1b466fe8cb045fe49a90dc7b5dcd494acab93  dist/releases/v2.0.24/release-manifest.json
+ff36c770e04dca5c23b34a2fbc36e32672e27d0d6f1ae3ad2be15c5ce2bf174b  dist/releases/v2.0.24/homey-irrigation-app-v2-2.0.24.tgz

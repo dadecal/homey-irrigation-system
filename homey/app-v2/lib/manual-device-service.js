@@ -5,6 +5,8 @@ const MANUAL_DEVICE_DATA_ID = 'irrigation_manual';
 const MANUAL_DEVICE_NAME = 'Riego Manual v2';
 const MANUAL_DEVICE_DEFAULT_ZONE_ID = 'c00ba2c5-9d67-4e16-89c0-cc4ef82b5d1f';
 const CHECK_INTERVAL_MS = 30 * 1000;
+const COMMAND_ERROR_MESSAGE_TTL_MS = 5 * 60 * 1000;
+const CONTROLLER_UNAVAILABLE_MESSAGE = 'ESPHome Controller desconectado, no se puede iniciar riego';
 
 const CAP = {
   sector: 'irrigation_manual_sector',
@@ -54,6 +56,22 @@ function sameValue(left, right) {
   return Number.isFinite(leftNumber)
     && Number.isFinite(rightNumber)
     && Math.abs(leftNumber - rightNumber) < 0.000001;
+}
+
+function manualCommandMessage(command, now) {
+  if (!command || command.action !== 'START') return null;
+  if (now - Number(command.ts || 0) > COMMAND_ERROR_MESSAGE_TTL_MS) return null;
+
+  const execution = command.result?.execution || {};
+  if (execution.errorCode === 'CONTROLLER_COMMAND_UNAVAILABLE') {
+    return CONTROLLER_UNAVAILABLE_MESSAGE;
+  }
+
+  if (execution.failed) {
+    return execution.error || 'No se puede iniciar riego manual';
+  }
+
+  return null;
 }
 
 class ManualDeviceService {
@@ -303,7 +321,7 @@ class ManualDeviceService {
       [CAP.remaining]: remainingMinutes,
       [CAP.message]: manualRunning
         ? `Regando sector ${Number(engine.activeSector || 0)} (${remainingMinutes} min restantes)`
-        : 'Sin riego activo',
+        : manualCommandMessage(this.lastCommand, this.now()) || 'Sin riego activo',
     };
 
     return {
@@ -325,6 +343,9 @@ class ManualDeviceService {
     const applied = [];
 
     for (const device of this.devices) {
+      if (typeof device.setAvailable === 'function') {
+        await device.setAvailable();
+      }
       await device.applyNativeProjection?.(projection.values);
       applied.push({
         deviceId: device.getData?.()?.id || 'unknown',
@@ -396,6 +417,9 @@ class ManualDeviceService {
         writesOperationalVariables: Boolean(result.writesOperationalVariables),
         controlsHardwareDirectly: Boolean(result.controlsHardware),
       };
+      if (enabled && result?.execution?.errorCode === 'CONTROLLER_COMMAND_UNAVAILABLE') {
+        command.message = CONTROLLER_UNAVAILABLE_MESSAGE;
+      }
       this.lastCommand = command;
       if (typeof this.onCommand === 'function') {
         await this.onCommand(command);
@@ -431,6 +455,8 @@ module.exports = {
     MANUAL_DEVICE_DATA_ID,
     MANUAL_DEVICE_NAME,
     CHECK_INTERVAL_MS,
+    COMMAND_ERROR_MESSAGE_TTL_MS,
+    CONTROLLER_UNAVAILABLE_MESSAGE,
     CAP,
   },
 };

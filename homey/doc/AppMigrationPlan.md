@@ -6,13 +6,23 @@ Este documento es la fuente de seguimiento de la Rama 2 del sistema de riego.
 Debe actualizarse cada vez que avancemos una fase, cambiemos de estrategia o
 dejemos una decision pendiente.
 
-## Estado actual - 2026-08-29
+## Estado actual - 2026-10-03
 
-* Release activa de sistema: `v2.0.23`.
-* App activa: `homeyAppV2@2.0.18`, instalada desde artefacto exacto de release.
-* Firmware ESP32 activo: `esp32Firmware@1.0.6`, instalado por OTA desde
-  artefacto exacto de release. La version anterior `1.0.5` fue instalada por
-  OTA desde artefacto exacto de release.
+Aviso operativo: este documento conserva mucho historial de migracion. Las
+referencias antiguas a Rama 1, `legacy`, Variables Logic o compatibilidad son
+trazabilidad, no instrucciones activas. El estado productivo actual de Rama 2
+no debe depender de scripts, devices, Variables Logic ni artefactos V1.
+
+* Release preparada de sistema: `v2.0.24`. No instalada aun en Homey; el
+  propietario restaurara primero el backup para recuperar Insights.
+* App activa/preparada: build de diagnostico `homeyAppV2@2.0.23-dev`, sin
+  release formal. Homey muestra manifest `2.0.23` porque no admite sufijos
+  prerelease; `/release.appVersion` conserva `2.0.23-dev`. La release
+  preparada `v2.0.24` publica `homeyAppV2@2.0.24`.
+* Firmware ESP32 activo: `esp32Firmware@1.0.10-dev`, build de diagnostico
+  instalada por OTA sin release formal. Conserva PCNT de `1.0.9-dev` y anade
+  recuperacion local de WiFi mesh por RSSI bajo sostenido. La release preparada
+  `v2.0.24` publica el mismo cambio como `esp32Firmware@1.0.10`.
 * `esp32Firmware@1.0.2` reduce `pulse_counter.update_interval` a `1s` y espera
   `1200ms` al cierre de linea para registrar mejor calibraciones manuales
   cortas.
@@ -35,6 +45,43 @@ dejemos una decision pendiente.
 * `esp32Firmware@1.0.6` anade un watchdog local de volumen por linea: si un
   sector supera `300 L` en un unico riego, el ESP32 registra
   `irrigation.safety` y fuerza el cierre del rele como fuga probable.
+* `esp32Firmware@1.0.7-dev` expone caudal instantaneo y pulsos totales por
+  linea para diagnosticar lecturas `0 L` y posibles cruces entre sector,
+  caudalimetro y capability durante la puesta en agua. No se considera release.
+  Prueba controlada del 2026-08-30: S1 activo no genero pulsos en ninguna
+  entrada; S2 activo genero pulsos simultaneos en L2, L3 y L6, provocando
+  falsas fugas en lineas cerradas. Diagnostico provisional: problema de
+  mapping/acoplamiento electrico/hidraulico de entradas de caudal, no de
+  historico ni de proyeccion Homey.
+  Mitigacion dev: la deteccion de fuga queda desactivada mientras cualquier
+  rele de riego este activo; la fuga se sigue evaluando en reposo.
+  Segunda prueba S2 tras la mitigacion: L2, L3 y L6 siguieron contando pulsos,
+  pero no se publico incidencia de fuga mientras el rele estaba activo. El
+  cierre manual de `1 min` no se produjo en el minuto previsto y hubo que parar
+  desde Homey; queda como frente separado de diagnostico en app/motor.
+* `esp32Firmware@1.0.8-dev` fuerza temporalmente `use_pcnt: false` en todos los
+  caudalimetros para repetir la prueba con contadores por interrupcion GPIO y
+  separar un posible problema PCNT de un problema electrico/hidraulico. Tras
+  OTA el ESP32 queda vivo por ping/OTA pero rechaza API 6053 y web 80, por lo
+  que no es un build operativo para pruebas.
+* `esp32Firmware@1.0.9-dev` revierte `use_pcnt: false`, recupera PCNT y se usa
+  como build de recuperacion/diagnostico.
+* `esp32Firmware@1.0.10` deja `post_connect_roaming: true` explicito y
+  recicla solo la interfaz WiFi si el RSSI permanece por debajo de `-80 dBm`
+  durante dos comprobaciones consecutivas de 5 minutos. La accion busca que el
+  ESP32 se reasocie a un nodo mesh mejor sin reiniciar el microcontrolador y
+  sin tocar reles, motor ni cola.
+* Validacion fisica del 2026-09-05: los sensores de flujo quedan cableados con
+  optoacoplador de 8 canales en modo NPN. Entrada del opto: COM a +5V y senal
+  amarilla de cada caudalimetro a su `IN-0X`. Salida del opto: VCC a 3.3V del
+  ESP32, GND comun y `OUT-0X` al GPIO de la linea. Se corrigio una conexion
+  deficiente del positivo de 3.3V en la salida del opto, que explicaba LED
+  debiles y lecturas poco fiables, y se corrigio la polaridad invertida de L3.
+  Tras la correccion, L1, L2, L3 y L4 cuentan pulsos en pruebas cortas y el
+  cruce previo de pulsos entre lineas no se reproduce. Quedan pendientes L5 y
+  L6 hasta terminar la conexion de mangueras. Los LED del opto pueden quedar
+  encendidos en reposo si el rotor del caudalimetro se detiene con la salida
+  Hall en nivel bajo; esto no se considera fuga si no avanzan pulsos.
 * `homeyAppV2@2.0.17` elimina la notificacion push directa desde
   `HealthService`. Las incidencias accionables se comunican por
   `health_transition`, y el Flow `Riego - Aviso de incidencia hardware v2`
@@ -45,12 +92,34 @@ dejemos una decision pendiente.
   `Flow detected on line X while relay is off`, Health usa esa linea explicita
   para nombrar la incidencia y guarda en telemetria la linea cruda, el sector
   deducido de la capability y si existe discrepancia.
+* `homeyAppV2@2.0.19-dev` anade dos correcciones de diagnostico activo: Health
+  deduplica una misma parada no confirmada aunque cambie la disponibilidad de
+  ESPHome Controller, y cuando la interrupcion pasa a `READY_TO_RESUME` emite
+  `ENGINE_READY_TO_RESUME` para avisar que queda cola pendiente y requiere
+  reanudar o cancelar desde la app.
+* `homeyAppV2@2.0.23-dev` hace mas precisa la autorrecuperacion: Recovery
+  distingue la causa (`ESP_RAW_UNAVAILABLE`, `ESP_RAW_READ_FAILED` o
+  `ESP_API_LINK_STALE`) de la accion aplicada. Asi una incidencia de enlace
+  ESP32/ESPHome no se presenta como caida directa de ESPHome Controller, aunque
+  el reinicio del Controller siga siendo una accion valida de recuperacion.
+* El 2026-10-03 se instala `homeyAppV2@2.0.23-dev` y se restauran los devices
+  nativos tras una instalacion limpia accidental. Nuevos IDs:
+  `Sistema de Riego v2` `a5a22794-1a8b-4e21-82b1-c8cd09c4f873`,
+  `Riego Manual v2` `ee48d94f-7704-4dd5-bedc-63ea02f138a7` e
+  `Historico de Riego v2` `fcf18422-6368-4101-866c-971c9bce976a`. La
+  verificacion deja servicios en `ACTIVE_COMPAT`, motor `IDLE`, seis reles
+  apagados y Recovery `RAW_AVAILABLE`. El scheduler automatico debe
+  reconfigurarse porque la instalacion limpia borro sus duraciones.
+* Los Flows activos de incidencia y recuperacion conservan la entrada de
+  cronologia y anaden `homey:manager:mobile:push_text` para enviar push movil
+  al usuario `D DR`.
 * El motor V2 conserva la cola si se pierde ESPHome Controller/RAW durante un
   riego. El programa queda en recuperacion pendiente y la pagina de settings
   permite reanudar los sectores restantes o cancelar el programa.
 * Las incidencias accionables de salud (`ERROR`/`OFFLINE`) siguen disparando
-  `health_transition` y ademas intentan crear una notificacion Homey con el
-  formato corto `Incidencia en sistema de riego: <detalle>`.
+  `health_transition`; el Flow de incidencia es propietario de la cronologia y
+  de la push movil con el formato corto
+  `Incidencia en sistema de riego: <detalle>`.
 * La retirada runtime de devices legacy V1 queda completada y Rama 2 ya no debe
   referenciar codigo, artefactos ni Variables Logic V1 ni siquiera como
   fallback. Su fuente de verdad activa es `appStateV2` mas devices/Flow Cards

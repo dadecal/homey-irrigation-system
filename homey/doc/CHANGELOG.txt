@@ -1,3 +1,186 @@
+### Desarrollo sin release
+- Durante depuracion activa no se publicara una release por cada cambio. El
+  propietario indicara cuando acumular cambios y cerrar una release formal.
+- Todo binario instalado sin release debe identificarse con sufijo `.dev` para
+  distinguirlo de una version liberada.
+
+## 2026-10-03
+
+### Release Rama 2 v2.0.24
+- Release de sistema con `homeyAppV2@2.0.24` y `esp32Firmware@1.0.10`.
+- `Historico de Riego v2` cambia la semantica de los antiguos campos
+  acumulados: dejan de ser acumulados absolutos y pasan a mostrarse como
+  `Duracion total ultimo programa` y `Litros totales ultimo programa`, sumando
+  los sectores consecutivos de la ultima ejecucion `SCHEDULER`. `Ultima
+  duracion` y `Ultimos litros` siguen representando el ultimo sector ejecutado.
+- Se retira la capability `Numero de riegos` del device de historico; los
+  devices existentes la eliminan al inicializar.
+- `RecoveryService` separa la causa de conectividad de la accion de
+  recuperacion. Cuando la evidencia apunta a RAW no disponible, lectura fallida
+  o telemetria API congelada, persiste `lastFailureReason` y
+  `lastFailureMessage` con el problema del enlace ESP32/ESPHome.
+- Las notificaciones de autorrecuperacion dejan de presentar esos casos como
+  una caida directa de ESPHome Controller. Si procede, siguen reiniciando
+  ESPHome Controller como accion, pero el mensaje indica que se solicita para
+  recuperar el enlace ESP32/ESPHome e incluye la causa observada.
+- Al arrancar, la app comprueba si puede asegurar automaticamente los
+  dispositivos nativos `Sistema de Riego v2`, `Riego Manual v2` e
+  `Historico de Riego v2` y expone el resultado en `/status.nativeDevices`.
+  En Homey, el token interno de la app puede devolver `Missing Scopes` para
+  emparejar devices propios; en ese caso la reparacion debe hacerse con sesion
+  de usuario o pairing manual, sin tocar reles ni iniciar riego.
+- `MigrationReadinessService` no bloquea `engine=ACTIVE_COMPAT` cuando Health
+  activo esta `OK` aunque no exista comparacion legacy, ni cuando
+  `StatusSyncService` esta retirado por diseno.
+- Se anade recuperacion local de conectividad para redes WiFi mesh: el firmware
+  deja `post_connect_roaming: true` explicito y, con RSSI inferior a `-80 dBm`
+  durante dos comprobaciones consecutivas de 5 minutos, recicla solo la
+  interfaz WiFi para forzar nueva asociacion al SSID.
+- La recuperacion WiFi no reinicia el ESP32, no abre ni cierra reles y no
+  modifica motor, cola ni historico. Su objetivo es corregir el caso observado
+  de ESP32 vivo pero asociado a un nodo mesh lejano tras un posible microcorte.
+- La app no se instala aun en Homey: el propietario restaurara primero el
+  backup de Homey para recuperar Insights y despues se instalara el artefacto
+  oficial sobre ese estado restaurado.
+
+### App Homey v2 2.0.23-dev
+- Cambio dev, no release.
+- `RecoveryService` separa la causa de conectividad de la accion de
+  recuperacion. Cuando la evidencia apunta a RAW no disponible, lectura fallida
+  o telemetria API congelada, persiste `lastFailureReason` y
+  `lastFailureMessage` con el problema del enlace ESP32/ESPHome.
+- Las notificaciones de autorrecuperacion dejan de presentar esos casos como
+  una caida directa de ESPHome Controller. Si procede, siguen reiniciando
+  ESPHome Controller como accion, pero el mensaje indica que se solicita para
+  recuperar el enlace ESP32/ESPHome e incluye la causa observada.
+- Al arrancar, la app comprueba si puede asegurar automaticamente los
+  dispositivos nativos `Sistema de Riego v2`, `Riego Manual v2` e
+  `Historico de Riego v2` y expone el resultado en `/status.nativeDevices`.
+  En Homey, el token interno de la app puede devolver `Missing Scopes` para
+  emparejar devices propios; en ese caso la reparacion debe hacerse con sesion
+  de usuario o pairing manual, sin tocar reles ni iniciar riego.
+- `MigrationReadinessService` no bloquea `engine=ACTIVE_COMPAT` cuando Health
+  activo esta `OK` aunque no exista comparacion legacy, ni cuando
+  `StatusSyncService` esta retirado por diseno. Esto permite restaurar el motor
+  tras una instalacion limpia si el precheck de hardware esta limpio.
+- La build queda marcada como `2.0.23-dev`; el manifest tecnico usa `2.0.23`
+  por la restriccion de Homey contra versiones prerelease.
+- Instalacion dev completada en Homey. Verificacion posterior: app `2.0.23`
+  running, `/release.appVersion=2.0.23-dev`, servicios Rama 2 en
+  `ACTIVE_COMPAT`, motor `IDLE`, sector `0`, Recovery `RAW_AVAILABLE`, ESP32
+  conectado y seis reles apagados.
+- La instalacion limpia previa habia eliminado los devices nativos y ajustes
+  internos. Se recrearon los devices con sesion de usuario Homey:
+  `Sistema de Riego v2` `a5a22794-1a8b-4e21-82b1-c8cd09c4f873`,
+  `Riego Manual v2` `ee48d94f-7704-4dd5-bedc-63ea02f138a7` e
+  `Historico de Riego v2` `fcf18422-6368-4101-866c-971c9bce976a`. El
+  programador automatico queda desactivado y pendiente de reconfigurar
+  duraciones/cadencia.
+
+## 2026-09-03
+
+### App Homey v2 - desarrollo sin release
+- Cambio dev, no release.
+- `RecoveryService` considera tambien como fallo recuperable una telemetria
+  ESPHome congelada durante varios minutos cuando el ultimo error corresponde a
+  `api.connection` contra Homey (`192.168.2.35`). Esto cubre el caso en que
+  ESPHome Controller mantiene el device como disponible pero deja de publicar
+  datos tras `CONNECTION_CLOSED`.
+- Los devices nativos `Riego Manual v2`, `Sistema de Riego v2` e
+  `Historico de Riego v2` se marcan explicitamente disponibles al inicializar
+  y al aplicar proyecciones correctas, evitando el aviso generico de Homey de
+  dispositivo no detectado en dispositivos virtuales propios.
+- `Riego Manual v2` conserva durante unos minutos el mensaje
+  `ESPHome Controller desconectado, no se puede iniciar riego` cuando un
+  arranque manual falla por controlador no conectado.
+- `RecoveryService` amplía el detector de telemetría congelada para cubrir el
+  mensaje real `is unresponsive; disconnecting` emitido por ESPHome Controller
+  cuando la API nativa queda colgada frente a Homey. `/recovery/status` expone
+  ahora el diagnostico `availability` completo para diferenciar RAW disponible,
+  RAW no disponible, lectura fallida o telemetria congelada.
+- La build queda marcada como `2.0.20-dev`; el manifest tecnico usa `2.0.20`
+  por la restriccion de Homey contra versiones prerelease.
+
+### Diagnostico fisico caudalimetros/opto - desarrollo sin release
+- Cambio de diagnostico fisico, no release.
+- Los caudalimetros se recablean a un optoacoplador de 8 canales en modo NPN:
+  COM de entrada a +5V, senales amarillas a `IN-0X`, salida VCC a 3.3V del
+  ESP32, GND comun y `OUT-0X` al GPIO correspondiente.
+- Se corrige una mala conexion del positivo de 3.3V en la salida del opto, que
+  explicaba LEDs debiles y comportamiento intermitente.
+- Se corrige la polaridad de L3; tras la correccion, L3 vuelve a contar pulsos
+  en Homey/ESPHome.
+- Pruebas cortas con S1, S2, S3 y S4 muestran conteo en la linea esperada y sin
+  contaminacion cruzada visible hacia otras lineas. L5 y L6 quedan pendientes
+  hasta conectar sus mangueras.
+- Se documenta que un sensor Hall puede quedar con salida baja al cerrar el
+  agua si el rotor se detiene en posicion activa; por tanto, un LED del opto
+  encendido sin flujo no implica fuga ni error si el contador de pulsos no
+  avanza.
+
+## 2026-08-31
+
+### App Homey v2 - desarrollo sin release
+- Cambio dev, no release.
+- `HealthService` deduplica las notificaciones de una parada no confirmada por
+  incidencia raiz (`ENGINE_STOP_UNCONFIRMED`), evitando que la misma incidencia
+  vuelva a disparar `health_transition` cuando la disponibilidad de ESPHome
+  Controller/RAW alterna entre `ERROR` y `OFFLINE`.
+- La telemetria de Health se sigue actualizando y persistiendo con los cambios
+  reales de conectividad; solo se suprime la notificacion repetida del mismo
+  problema accionable.
+- Health lee `appStateV2.engine.interruption` y convierte una interrupcion
+  `READY_TO_RESUME` en incidencia accionable `ENGINE_READY_TO_RESUME`, con el
+  numero de sectores pendientes, para avisar por Flow/push que el riego quedo
+  recuperado pero requiere reanudar o cancelar desde la app.
+- Homey no admite sufijos prerelease en el manifest de instalacion, por lo que
+  el manifest tecnico usa `2.0.19`; `package.json` y `/release.appVersion`
+  conservan `2.0.19-dev` para identificar que no es una release formal.
+- Verificacion local: `npm run validate` OK, `npm test` OK con 158 tests.
+- Instalacion dev en Homey Pro completada con `npx homey app install`; tras la
+  instalacion, el RAW `Riego` sigue con los seis reles apagados.
+
+### Flows Homey v2 - correccion operativa
+- Los Flows activos `Riego - Aviso de incidencia hardware v2` y
+  `Riego - Aviso autorrecuperacion ESPHome v2` estaban creando entradas de
+  Cronologia mediante `homey:manager:notifications:create_notification`, pero
+  no enviaban push movil.
+- Se conservan las entradas de Cronologia y se anade accion
+  `homey:manager:mobile:push_text` dirigida al usuario Homey `D DR`.
+- Verificacion en Homey: ambos Flows quedan `enabled=true`, `broken=false` y
+  contienen accion de Cronologia mas accion push movil.
+
+## 2026-08-30
+
+### Firmware ESP32 1.0.8-dev
+- Build de diagnostico, no release.
+- Mantiene los contadores visibles de `1.0.7-dev`.
+- Fuerza `use_pcnt: false` en los caudalimetros para repetir las pruebas con
+  contadores por interrupcion GPIO y descartar mezcla de lecturas provocada por
+  PCNT/hardware counter.
+- Resultado: tras OTA el ESP32 responde a ping y OTA, pero rechaza API 6053 y
+  web 80. Se descarta como build operativo.
+
+### Firmware ESP32 1.0.9-dev
+- Build de diagnostico, no release.
+- Revierte `use_pcnt: false` para recuperar API/web y mantener los contadores
+  visibles mientras se diagnostica el origen fisico o de mapeo de pulsos.
+
+### Firmware ESP32 1.0.7-dev
+- Build de diagnostico, no release.
+- Expone temporalmente en Homey `Flujo Línea X` y `Lx Pulsos totales` para las
+  seis lineas.
+- Objetivo: diagnosticar lecturas `0 L` y posibles cruces entre sector abierto,
+  caudalimetro que cuenta pulsos y capability visible en Homey.
+- Resultado inicial de prueba: S1 activo no conto pulsos; S2 activo conto
+  simultaneamente en L2, L3 y L6, generando falsas fugas en lineas cerradas.
+- Mitigacion dev: la deteccion de fuga solo se evalua cuando no hay ningun
+  rele activo, evitando falsos positivos durante riegos mientras se investiga
+  el acoplamiento/cruce de pulsos.
+- Validacion tras mitigacion: S2 siguio contando en L2, L3 y L6, pero no
+  genero incidencia de fuga durante el riego. En esa prueba, un riego manual de
+  `1 min` no cerro en el minuto previsto y se paro desde Homey.
+
 ## 2026-08-29
 
 ### Release Rama 2 v2.0.23

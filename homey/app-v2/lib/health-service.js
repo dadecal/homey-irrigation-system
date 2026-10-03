@@ -154,10 +154,26 @@ function actionableIssueCodes(issues) {
     .sort();
 }
 
+function notificationIssueKeys(issues) {
+  const actionableIssues = (Array.isArray(issues) ? issues : [])
+    .filter(item => ['ERROR', 'OFFLINE'].includes(item.severity));
+  const stopUnconfirmed = actionableIssues
+    .find(item => item.code === 'ENGINE_STOP_UNCONFIRMED');
+
+  if (stopUnconfirmed) {
+    return [stopUnconfirmed.code];
+  }
+
+  return actionableIssues
+    .map(item => item.code)
+    .sort();
+}
+
 function notificationSignatureOf(health) {
+  const issues = notificationIssueKeys(health.issues);
   return JSON.stringify({
-    status: ['ERROR', 'OFFLINE'].includes(health.status) ? health.status : 'OK',
-    issues: actionableIssueCodes(health.issues),
+    status: issues.length > 0 ? 'ACTIONABLE' : 'OK',
+    issues,
   });
 }
 
@@ -316,8 +332,24 @@ class HealthService {
     const stopReason = engine.stopReason;
     const engineEndTs = engine.endTs;
     const lastTickTs = engine.lastTickTs;
+    const interruption = engine.interruption && typeof engine.interruption === 'object'
+      ? engine.interruption
+      : null;
+    const pendingQueueLength = Array.isArray(engine.queue) ? engine.queue.length : 0;
 
-    if (engineState === 'ERROR') {
+    if (engineState === 'ERROR' && interruption?.status === 'READY_TO_RESUME') {
+      issues.push(issue(
+        'ENGINE_READY_TO_RESUME', 'ERROR', 'Motor',
+        pendingQueueLength > 0
+          ? `Riego recuperado: queda ${pendingQueueLength} sector pendiente; reanudar o cancelar desde la app`
+          : 'Riego recuperado: revisar y cerrar la interrupción desde la app',
+        previousByCode, now, {
+          sector: Number(interruption.sector || activeSector) || 0,
+          stopReason,
+          pendingQueueLength,
+        },
+      ));
+    } else if (engineState === 'ERROR') {
       issues.push(issue(
         'ENGINE_STOP_UNCONFIRMED', 'ERROR', 'Motor',
         activeSector > 0
@@ -575,6 +607,8 @@ class HealthService {
         engineState,
         activeSector,
         stopReason,
+        interruptionStatus: interruption?.status || null,
+        pendingQueueLength,
         engineStateSource: engine.sourceStore,
         hardwareDiagnostics,
       },

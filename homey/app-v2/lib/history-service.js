@@ -1,7 +1,7 @@
 'use strict';
 
 const { MODE, SERVICE } = require('./constants');
-const { readLatestEngineHistoryEntry } = require('./engine-state-source');
+const { readEngineSnapshot } = require('./engine-state-source');
 
 const DEVICES = {
   raw: '1120df26-8201-49de-b262-8fb98289d811',
@@ -68,8 +68,6 @@ const HISTORY_CAP = {
     5: 'measure_devicecapabilities_number.number17',
     6: 'measure_devicecapabilities_number.number20',
   },
-
-  wateringCount: 'measure_devicecapabilities_number.number22',
   accumulatedDurationMin: 'measure_devicecapabilities_number.number23',
 };
 
@@ -80,7 +78,6 @@ const NATIVE_HISTORY_CAP = {
   totalDurationMin: 'irrigation_history_last_duration',
   totalWaterLiters: 'irrigation_history_last_liters',
   accumulatedLiters: 'irrigation_history_accumulated_liters',
-  wateringCount: 'irrigation_history_watering_count',
   accumulatedDurationMin: 'irrigation_history_accumulated_duration',
   sectorLastWatering: {
     1: 'irrigation_history_sector_1_last',
@@ -117,6 +114,7 @@ const NATIVE_HISTORY_CAP = {
 };
 
 const CHECK_INTERVAL_MS = 60 * 1000;
+const SCHEDULER_RUN_GAP_MS = 10 * 60 * 1000;
 
 function round(value, decimals = 2) {
   const factor = 10 ** decimals;
@@ -161,6 +159,89 @@ function sameValue(left, right) {
 
 function toCapabilityMap(entries) {
   return Object.fromEntries(entries.map(entry => [entry.capability, entry.value]));
+}
+
+function durationForHistoryEntry(entry = {}) {
+  const reason = String(entry.reason || 'completed');
+  const duration = reason === 'timeout'
+    ? entry.plannedDurationMin
+    : entry.durationRealMin;
+  return round(Number(duration ?? 0), 2);
+}
+
+function normalizedSource(entry = {}) {
+  return String(entry.source || 'MANUAL').toUpperCase();
+}
+
+function isValidSectorEntry(entry = {}) {
+  const sector = Number(entry.sector ?? 0);
+  return Number.isInteger(sector) && sector >= 1 && sector <= 6;
+}
+
+function isContiguousSchedulerEntry({ latestSource, currentEarliestStartTs, candidate }) {
+  if (normalizedSource(candidate) !== latestSource) return false;
+  if (!isValidSectorEntry(candidate)) return false;
+
+  const candidateEndTs = Number(candidate.endTs || 0);
+  if (!candidateEndTs || !currentEarliestStartTs) return false;
+
+  const gapMs = currentEarliestStartTs - candidateEndTs;
+  return gapMs >= -60_000 && gapMs <= SCHEDULER_RUN_GAP_MS;
+}
+
+function buildLastRunSummary({ latestEntry, historyEntries = [], latestLiters = 0 }) {
+  const latestSource = normalizedSource(latestEntry);
+  const groupedEntries = [latestEntry];
+
+  if (latestSource === 'SCHEDULER') {
+    let earliestStartTs = Number(latestEntry.startTs || 0);
+    for (const candidate of historyEntries.slice(1)) {
+      if (!isContiguousSchedulerEntry({
+        latestSource,
+        currentEarliestStartTs: earliestStartTs,
+        candidate,
+      })) {
+        break;
+      }
+      groupedEntries.push(candidate);
+      earliestStartTs = Number(candidate.startTs || earliestStartTs) || earliestStartTs;
+    }
+  }
+
+  return groupedEntries.reduce((summary, entry, index) => {
+    const liters = index === 0
+      ? latestLiters
+      : round(Number(entry.liters ?? 0), 2);
+    const durationMin = durationForHistoryEntry(entry);
+
+    return {
+      source: latestSource,
+      sectorCount: summary.sectorCount + 1,
+      sectors: [
+        ...summary.sectors,
+        Number(entry.sector),
+      ],
+      totalLiters: round(summary.totalLiters + liters, 2),
+      totalDurationMin: round(summary.totalDurationMin + durationMin, 2),
+      startTs: summary.startTs
+        ? Math.min(summary.startTs, Number(entry.startTs || summary.startTs))
+        : Number(entry.startTs || 0),
+      endTs: Math.max(summary.endTs, Number(entry.endTs || 0)),
+      eventIds: [
+        ...summary.eventIds,
+        String(entry.id || `${entry.endTs}-${entry.sector}`),
+      ],
+    };
+  }, {
+    source: latestSource,
+    sectorCount: 0,
+    sectors: [],
+    totalLiters: 0,
+    totalDurationMin: 0,
+    startTs: 0,
+    endTs: 0,
+    eventIds: [],
+  });
 }
 
 function isNativeHistoryDevice(device) {
@@ -439,17 +520,24 @@ class HistoryService {
   }
 
   async getLatestEngineHistoryEntry() {
-    const mode = await this.getMode();
-    const { entry } = await readLatestEngineHistoryEntry({
+    const snapshot = await readEngineSnapshot({
       appStateStore: this.appStateStore,
     });
-    return entry;
+    return snapshot.history[0] || null;
+  }
+
+  async getEngineHistoryEntries() {
+    const snapshot = await readEngineSnapshot({
+      appStateStore: this.appStateStore,
+    });
+    return snapshot.history;
   }
 
   async buildProjection() {
     const now = this.now();
     const mode = await this.getMode();
-    const latestEntry = await this.getLatestEngineHistoryEntry();
+    const historyEntries = await this.getEngineHistoryEntries();
+    const latestEntry = historyEntries[0] || null;
     const appState = this.appStateStore ? await this.appStateStore.getState() : null;
     const appStateLastProjectedEventId = String(appState?.history?.lastProjectedEventId || '');
     const lastProjectedHistoryId = appStateLastProjectedEventId;
@@ -482,9 +570,7 @@ class HistoryService {
       origin: latestEntry.source,
       reason: latestEntry.reason,
       endTs: latestEntry.endTs,
-      durationMin: latestEntry.reason === 'timeout'
-        ? latestEntry.plannedDurationMin
-        : latestEntry.durationRealMin,
+      durationMin: durationForHistoryEntry(latestEntry),
       liters: latestEntry.liters,
       program: 'manual',
     };
@@ -521,6 +607,11 @@ class HistoryService {
     }
 
     const liters = round(input.liters ?? getRawValue(raw, RAW_CAP.lastLiters[sector], 0), 2);
+    const lastRunSummary = buildLastRunSummary({
+      latestEntry,
+      historyEntries,
+      latestLiters: liters,
+    });
     const avgFlow = durationMin > 0 ? round(liters / durationMin, 2) : 0;
     const timestamp = formatTimestamp(new Date(eventEndTs));
     const lastWateringText = `S${sector} · ${liters} L · ${durationMin} min · ${reason}`;
@@ -537,7 +628,6 @@ class HistoryService {
       [HISTORY_CAP.sectorLiters[sector]]: getNativeValue(nativeHistory, NATIVE_HISTORY_CAP.sectorLiters[sector]),
       [HISTORY_CAP.sectorAvgFlow[sector]]: getNativeValue(nativeHistory, NATIVE_HISTORY_CAP.sectorAvgFlow[sector]),
       [HISTORY_CAP.accumulatedLiters]: getNativeValue(nativeHistory, NATIVE_HISTORY_CAP.accumulatedLiters, 0),
-      [HISTORY_CAP.wateringCount]: getNativeValue(nativeHistory, NATIVE_HISTORY_CAP.wateringCount, 0),
       [HISTORY_CAP.accumulatedDurationMin]: getNativeValue(nativeHistory, NATIVE_HISTORY_CAP.accumulatedDurationMin, 0),
     };
 
@@ -569,7 +659,9 @@ class HistoryService {
       && sameValue(current[HISTORY_CAP.timestamp], timestamp)
       && sameValue(current[HISTORY_CAP.program], `${origin}/${program}`)
       && sameValue(current[HISTORY_CAP.totalDurationMin], durationMin)
-      && sameValue(current[HISTORY_CAP.totalWaterLiters], liters);
+      && sameValue(current[HISTORY_CAP.totalWaterLiters], liters)
+      && sameValue(current[HISTORY_CAP.accumulatedLiters], lastRunSummary.totalLiters)
+      && sameValue(current[HISTORY_CAP.accumulatedDurationMin], lastRunSummary.totalDurationMin);
     const alreadyProjected = alreadyProjectedById || alreadyProjectedByNativeState;
     const needsAppStateBootstrap = mode === MODE.ACTIVE_COMPAT
       && Boolean(eventId)
@@ -586,27 +678,17 @@ class HistoryService {
       { field: `sector${sector}DurationMin`, capability: HISTORY_CAP.sectorDurationMin[sector], value: durationMin },
       { field: `sector${sector}Liters`, capability: HISTORY_CAP.sectorLiters[sector], value: liters },
       { field: `sector${sector}AvgFlow`, capability: HISTORY_CAP.sectorAvgFlow[sector], value: avgFlow },
+      {
+        field: 'lastRunLiters',
+        capability: HISTORY_CAP.accumulatedLiters,
+        value: lastRunSummary.totalLiters,
+      },
+      {
+        field: 'lastRunDurationMin',
+        capability: HISTORY_CAP.accumulatedDurationMin,
+        value: lastRunSummary.totalDurationMin,
+      },
     ];
-
-    if (!alreadyProjected) {
-      expectedEntries.push(
-        {
-          field: 'accumulatedLiters',
-          capability: HISTORY_CAP.accumulatedLiters,
-          value: round((Number(current[HISTORY_CAP.accumulatedLiters]) || 0) + liters, 2),
-        },
-        {
-          field: 'wateringCount',
-          capability: HISTORY_CAP.wateringCount,
-          value: (Number(current[HISTORY_CAP.wateringCount]) || 0) + 1,
-        },
-        {
-          field: 'accumulatedDurationMin',
-          capability: HISTORY_CAP.accumulatedDurationMin,
-          value: round((Number(current[HISTORY_CAP.accumulatedDurationMin]) || 0) + durationMin, 2),
-        },
-      );
-    }
 
     const expected = toCapabilityMap(expectedEntries);
     const nativeExpectedEntries = [
@@ -636,21 +718,14 @@ class HistoryService {
         value: expected[HISTORY_CAP.totalWaterLiters],
       },
       {
-        field: 'accumulatedLiters',
+        field: 'lastRunLiters',
         capability: NATIVE_HISTORY_CAP.accumulatedLiters,
         value: expected[HISTORY_CAP.accumulatedLiters]
           ?? storedExpected[HISTORY_CAP.accumulatedLiters]
           ?? current[HISTORY_CAP.accumulatedLiters],
       },
       {
-        field: 'wateringCount',
-        capability: NATIVE_HISTORY_CAP.wateringCount,
-        value: expected[HISTORY_CAP.wateringCount]
-          ?? storedExpected[HISTORY_CAP.wateringCount]
-          ?? current[HISTORY_CAP.wateringCount],
-      },
-      {
-        field: 'accumulatedDurationMin',
+        field: 'lastRunDurationMin',
         capability: NATIVE_HISTORY_CAP.accumulatedDurationMin,
         value: expected[HISTORY_CAP.accumulatedDurationMin]
           ?? storedExpected[HISTORY_CAP.accumulatedDurationMin]
@@ -719,6 +794,7 @@ class HistoryService {
         durationMin,
         liters,
         avgFlow,
+        lastRun: lastRunSummary,
         origin,
         program,
         reason,
@@ -804,6 +880,9 @@ class HistoryService {
     const applied = [];
     for (const device of this.nativeDevices) {
       const deviceResult = [];
+      if (typeof device.setAvailable === 'function') {
+        await device.setAvailable();
+      }
       for (const entry of projection.nativeExpectedEntries || []) {
         const result = await setNativeCapabilityIfNeeded(device, entry.capability, entry.value);
         deviceResult.push({ field: entry.field, ...result });

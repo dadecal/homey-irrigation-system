@@ -18,6 +18,36 @@ La arquitectura es deliberadamente modular. No modificarla salvo petición
 explícita. Si una funcionalidad puede implementarse sin romperla, esa solución
 será siempre preferible.
 
+## 1.1 Reglas operativas críticas Homey
+
+Estas reglas son obligatorias y tienen prioridad durante depuración,
+instalación y pruebas:
+
+1. No usar nunca `homey app install --clean`, ni variantes equivalentes, salvo
+   petición explícita y literal del propietario tras advertir que borra devices,
+   settings e histórico interno de la app. Una instalación limpia puede destruir
+   la estadística de riego.
+2. Antes de instalar una app Homey, comprobar y registrar:
+   * versión dev o release que se va a instalar;
+   * si el comando reinicia solo la app o borra estado;
+   * estado del motor (`IDLE`), sector activo (`0`) y relés RAW apagados;
+   * existencia de los devices nativos `Sistema de Riego v2`,
+     `Riego Manual v2` e `Historico de Riego v2`;
+   * si el programador automático tiene configuración que deba preservarse.
+3. No asumir que el token interno de la app, la CLI, el MCP de Homey y una
+   llamada Node local tienen los mismos permisos. Ya se ha observado:
+   * sandbox local puede bloquear red local y requiere permiso elevado;
+   * token interno de app puede devolver `Missing Scopes` al crear devices o
+     reiniciar apps;
+   * sesión de usuario Homey puede crear PairSessions donde la app no puede;
+   * MCP Homey lista y escribe capabilities, pero no sustituye todos los
+     endpoints de app.
+4. Si aparece `Missing Scopes`, documentar el mecanismo exacto que falla y no
+   repetirlo como si fuese intercambiable con otro canal.
+5. La Rama 2 productiva no debe depender de scripts, variables, devices ni
+   artefactos V1. Cualquier mención a V1 en documentación antigua es contexto
+   histórico, no una instrucción operativa actual.
+
 ## 2. Separación de responsabilidades
 
 ### ESPHome

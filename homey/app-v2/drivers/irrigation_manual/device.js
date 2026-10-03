@@ -6,6 +6,7 @@ module.exports = class IrrigationManualDevice extends Homey.Device {
   async onInit() {
     this.syncingFromNativeProjection = false;
     this.log('Irrigation Manual device initialized');
+    await this.setAvailable();
 
     this.registerCapabilityListener('irrigation_manual_sector', async value => {
       if (this.syncingFromNativeProjection) return;
@@ -28,6 +29,7 @@ module.exports = class IrrigationManualDevice extends Homey.Device {
   async applyNativeProjection(values) {
     this.syncingFromNativeProjection = true;
     try {
+      await this.setAvailable();
       for (const [capability, value] of Object.entries(values)) {
         if (!this.hasCapability(capability)) continue;
         if (value === null || value === undefined) continue;

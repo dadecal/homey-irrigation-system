@@ -158,6 +158,11 @@ Las incidencias `ENGINE_STOP_UNCONFIRMED` y `ENGINE_CONTROLLER_OFFLINE`
 indican respectivamente que el motor quedó en `ERROR` sin confirmar el cierre,
 o que se perdió el controlador durante un riego. Incluyen `sector` cuando está
 disponible y deben priorizarse en el mensaje de evento por su impacto físico.
+Cuando el motor conserva una interrupcion con `status=READY_TO_RESUME`, Health
+publica `ENGINE_READY_TO_RESUME` en lugar de repetir
+`ENGINE_STOP_UNCONFIRMED`; la incidencia incluye `pendingQueueLength` para
+notificar que el riego queda recuperado pero requiere reanudar o cancelar desde
+la app.
 
 Cuando ESPHome informa `Flow detected on line X while relay is off`, Rama 2
 guarda el evento crudo en `telemetry.hardwareDiagnostics.flowLeakEvent`. Si hay
@@ -197,8 +202,25 @@ Campos principales:
 * `restartBlockedReason` y `restartBlockedTs`: motivo y fecha de bloqueo si
   Homey no permite ejecutar el reinicio automatico, por ejemplo
   `MISSING_SCOPES`;
+* `lastFailureReason` y `lastFailureMessage`: causa tecnica mas reciente de la
+  incidencia de conectividad. Permite distinguir un RAW no disponible, una
+  lectura fallida o una telemetria API congelada del hecho de que la accion de
+  recuperacion pueda consistir en reiniciar ESPHome Controller;
 * `lastRecoveryTs` y `lastMessage`;
 * `events`: máximo veinte eventos, más reciente primero.
+
+Recovery v2 puede tratar como fallo equivalente a dispositivo no disponible una
+telemetria ESPHome congelada si el ultimo error publicado por el ESP32 indica
+`api.connection` contra Homey. Este diagnostico es interno de la app y sirve
+para reiniciar ESPHome Controller cuando conserva valores antiguos aunque el
+device no aparezca como `available=false`.
+
+Desde `homeyAppV2@2.0.23-dev`, los eventos de Recovery separan causa y accion:
+`lastFailureReason=ESP_API_LINK_STALE` describe un enlace
+ESP32/ESPHome Controller sin telemetria nueva, mientras que
+`RESTART_REQUESTED` describe la accion aplicada sobre la app ESPHome Controller.
+Las notificaciones deben usar esa distincion para no presentar como caida del
+Controller un problema de enlace con el ESP32.
 
 `Irrigation.RecoveryMessage` es un `string` legible y
 `Irrigation.RecoveryTrigger` un timestamp numérico. El estado debe persistirse
@@ -246,6 +268,8 @@ Campos principales:
 * `state`, `activeSector`, `startTs`, `endTs`, `source`, `stopReason`;
 * `queue`: cola interna del motor nativo;
 * `history`: historico interno generado por el motor nativo;
+* `interruption`: interrupcion asistida del motor nativo, con `status`
+  `AWAITING_CONTROLLER` o `READY_TO_RESUME` y la cola pendiente conservada;
 * `tickDiagnostics`: ultimos 240 ticks compactos del motor nativo para diagnostico
   de incidencias, con decision, relés observados, cola, fuente de estado y
   resultado de ejecucion;
@@ -259,6 +283,15 @@ Campos principales:
 Mientras el motor siga en `SHADOW`, Variables Logic continuan siendo la lectura
 legacy de comparacion. En modo activo futuro, los servicios de Rama 2 deberan
 leer `appStateV2.engine` como fuente primaria.
+
+Cada entrada de `appStateV2.engine.history` representa una finalizacion de
+sector, no un programa completo. `HistoryService` usa esas entradas como base:
+las capabilities `Ultima duracion` y `Ultimos litros` representan la ultima
+ejecucion de sector, mientras que `Duracion total ultimo programa` y
+`Litros totales ultimo programa` se calculan agrupando los sectores
+`SCHEDULER` consecutivos de la ultima ejecucion programada. Para riegos
+manuales, ese resumen coincide con el unico sector ejecutado. No existe ya un
+contador de numero de riegos como insight nativo.
 
 ⸻
 
@@ -473,6 +506,10 @@ Elemento
   "durationRealMin": 1,
   "liters": 12.6
 }
+
+Cada elemento describe un sector terminado. El historico persistente no guarda
+un registro agregado de programa completo; ese agregado se deriva en
+`HistoryService` para la vista `Historico de Riego v2`.
 
 ⸻
 
