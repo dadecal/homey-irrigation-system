@@ -687,21 +687,26 @@ class RecoveryService {
     const mode = await this.getMode();
     const availability = await this.rawAvailabilityStatus(now);
     const available = availability.available;
-    let state = mode === MODE.SHADOW ? this.shadowState : await this.getState();
+    const appState = mode === MODE.SHADOW ? null : await this.appStateStore?.getState();
+    let state = mode === MODE.SHADOW ? this.shadowState : normalizeRecoveryState(appState?.recovery);
 
     if (available) {
       if (mode === MODE.SHADOW) {
         this.shadowState = initialRecoveryState();
       }
 
-      if (mode === MODE.ACTIVE_COMPAT && (state.consecutiveFailures > 0 || state.awaitingRecovery)) {
-        const recoveredAfterRestart = state.awaitingRecovery;
-        const message = recoveredAfterRestart
+      const offlineTs = appState?.health?.telemetry?.lastEspOfflineTs || 0;
+      const healthSawUnreportedOutage = offlineTs > state.lastRecoveryTs && offlineTs <= now;
+      const recoveryTrackedOutage = state.consecutiveFailures > 0 || state.awaitingRecovery;
+      if (mode === MODE.ACTIVE_COMPAT && (recoveryTrackedOutage || healthSawUnreportedOutage)) {
+        const message = state.awaitingRecovery
           ? 'Enlace ESP32/ESPHome recuperado despues del reinicio automatico de ESPHome Controller'
-          : 'Enlace ESP32/ESPHome recuperado sin reinicio';
+          : recoveryTrackedOutage
+            ? 'Enlace ESP32/ESPHome recuperado sin reinicio'
+            : 'Conexión con el ESP32 recuperada';
         const recorded = await this.recordEvent(state, 'RECOVERED', message, now, {
           attempts: state.attemptsInIncident,
-          failureReason: state.lastFailureReason || null,
+          failureReason: state.lastFailureReason || (healthSawUnreportedOutage ? 'ESP_RAW_UNAVAILABLE' : null),
         });
         state = {
           ...recorded.state,

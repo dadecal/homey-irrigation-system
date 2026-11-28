@@ -601,6 +601,9 @@ class HealthService {
       lastEvent,
       telemetry: {
         rawAvailable: available,
+        lastEspOfflineTs: available
+          ? previousHealth.telemetry?.lastEspOfflineTs || previousByCode.ESP_OFFLINE?.firstSeenTs || 0
+          : previousByCode.ESP_OFFLINE?.firstSeenTs || now,
         lastEspSequence: sequence,
         uptimeSeconds: uptime,
         lastTickTs,

@@ -143,6 +143,7 @@ Estructura principal
   "lastEvent": null,
   "telemetry": {
     "lastEspSequence": 0,
+    "lastEspOfflineTs": 0,
     "uptimeSeconds": 0,
     "hardwareDiagnostics": {
       "flowLeakEvent": null,
@@ -153,6 +154,10 @@ Estructura principal
 ```
 
 `status` admite `OK`, `WARNING`, `ERROR` y `OFFLINE`.
+
+`telemetry.lastEspOfflineTs` conserva el inicio del ultimo corte observado por
+Health despues de recuperar RAW. Recovery lo compara con `lastRecoveryTs` para
+avisar una sola vez de la reconexion. Si falta el campo, se considera cero.
 
 Las incidencias `ENGINE_STOP_UNCONFIRMED` y `ENGINE_CONTROLLER_OFFLINE`
 indican respectivamente que el motor quedó en `ERROR` sin confirmar el cierre,

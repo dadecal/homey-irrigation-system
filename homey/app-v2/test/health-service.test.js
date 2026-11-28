@@ -904,3 +904,17 @@ test('compares health result with previous appState health', async () => {
   assert.deepEqual(health.comparison.previousIssueCodes, ['ESP_OFFLINE']);
   assert.equal(health.comparison.matchesPreviousHealth, true);
 });
+
+test('retains the start of an ESP32 outage after RAW becomes available', async () => {
+  const raw = rawDevice({}, false);
+  const { service, triggerCalls } = createService({ mode: 'ACTIVE_COMPAT', raw });
+
+  const offline = await service.check();
+  raw.available = true;
+  const restored = await service.check();
+
+  assert.equal(offline.telemetry.lastEspOfflineTs, NOW);
+  assert.equal(restored.telemetry.rawAvailable, true);
+  assert.equal(restored.telemetry.lastEspOfflineTs, NOW);
+  assert.deepEqual(triggerCalls.map(({ status }) => status), ['OFFLINE']);
+});

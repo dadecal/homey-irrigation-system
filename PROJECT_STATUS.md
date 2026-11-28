@@ -202,8 +202,11 @@ actuales de la app solo conservan `appStateV2`, `migrationControlV2`, `id` y
 No se ha encontrado una fuente local fiable para reconstruir la estadistica
 historica destruida por la instalacion limpia.
 
-Release `v2.0.24` pendiente de instalar en Homey hasta que el propietario
-restaure el backup de Homey: `Historico de Riego v2` deja de tratar
+Release `v2.0.25`: Recovery avisa al recuperar cortes breves observados por
+Health y evita duplicar el aviso. Mantiene el firmware compatible `1.0.10`.
+
+La release `v2.0.24` se instalo como actualizacion sin restaurar el backup.
+`Historico de Riego v2` deja de tratar
 `Duracion acumulada`, `Litros acumulados` y `Numero de riegos` como estadistica
 absoluta. El contador se retira. Las dos capabilities numericas se conservan
 por compatibilidad interna, pero pasan a mostrarse como `Duracion total ultimo

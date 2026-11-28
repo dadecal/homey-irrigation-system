@@ -4,14 +4,14 @@ const releaseInfo = Object.freeze({
   generation: 'branch2',
   generationLabel: 'Rama 2',
   appId: 'com.dadecal.irrigation.v2',
-  appVersion: '2.0.24',
+  appVersion: '2.0.25',
   status: 'release',
-  artifactPattern: 'homey-irrigation-app-v2-2.0.24.tgz',
+  artifactPattern: 'homey-irrigation-app-v2-2.0.25.tgz',
   contracts: {
     provides: {
       appApi: {
         name: 'irrigation-app-api',
-        version: '2.0.24',
+        version: '2.0.25',
       },
     },
     requires: {

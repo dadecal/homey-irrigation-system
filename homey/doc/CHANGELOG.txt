@@ -4,6 +4,14 @@
 - Todo binario instalado sin release debe identificarse con sufijo `.dev` para
   distinguirlo de una version liberada.
 
+## 2026-11-28
+
+### Release Rama 2 v2.0.25
+- App Homey `2.0.25` con el mismo firmware compatible `1.0.10`.
+- Recovery notifica tambien la reconexion tras un corte breve del ESP32
+  observado solo por Health. Reutiliza `recovery_event` y el ultimo instante
+  de recuperacion para no repetir el aviso de un mismo corte.
+
 ## 2026-10-03
 
 ### Release Rama 2 v2.0.24

@@ -551,6 +551,11 @@ Simular indisponibilidad del dispositivo `Riego` y comprobar:
 * nunca modifica relés, motor ni cola;
 * cada evento genera como máximo una notificación.
 
+Simular un corte breve observado solo por Health. Al volver RAW, incluso con
+salud `WARNING` o `ERROR`, debe emitirse un solo `RECOVERED` por el Flow
+existente. Repetir el check y simular tambien un corte observado por los dos
+servicios para comprobar que no se duplica la reconexion.
+
 Simular tambien que Homey devuelve el device `Riego` como disponible pero con
 telemetria ESP congelada (`uptime`, secuencia de error, RSSI y ultimo cliente
 sin cambios) y ultimo error `api.connection` contra `192.168.2.35`. Recovery

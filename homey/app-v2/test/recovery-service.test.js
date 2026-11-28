@@ -566,3 +566,44 @@ test('resets incident counters when ESPHome is available again in ACTIVE_COMPAT'
   assert.equal(appState.recovery.events[0].type, 'RECOVERED');
   assert.equal(triggerCalls[0].status, 'RECOVERED');
 });
+
+test('publishes one recovery for a brief outage observed only by Health', async () => {
+  const { service, appState, triggerCalls, restartCalls } = createService({
+    mode: 'ACTIVE_COMPAT',
+  });
+  appState.health = {
+    status: 'WARNING',
+    telemetry: { rawAvailable: true, lastEspOfflineTs: NOW - 1000 },
+  };
+
+  assert.equal((await service.check()).status, 'RECOVERED');
+  assert.equal((await service.check()).status, 'AVAILABLE');
+  assert.equal(appState.recovery.events[0].failureReason, 'ESP_RAW_UNAVAILABLE');
+  assert.deepEqual(triggerCalls.map(({ status, message }) => [status, message]), [
+    ['RECOVERED', 'Conexión con el ESP32 recuperada'],
+  ]);
+  assert.deepEqual(restartCalls, []);
+});
+
+test('does not repeat a recovery already published by Recovery for the same outage', async () => {
+  const initialRecovery = {
+    ...initialRecoveryState(),
+    consecutiveFailures: 2,
+    attemptsInIncident: 1,
+    awaitingRecovery: true,
+  };
+  const { service, appState, triggerCalls } = createService({
+    mode: 'ACTIVE_COMPAT',
+    initialRecovery,
+  });
+  appState.health = {
+    status: 'OFFLINE',
+    telemetry: { rawAvailable: false, lastEspOfflineTs: NOW - 1000 },
+  };
+
+  assert.equal((await service.check()).status, 'RECOVERED');
+  appState.health.status = 'WARNING';
+  assert.equal((await service.check()).status, 'AVAILABLE');
+  assert.equal(triggerCalls.length, 1);
+  assert.equal(triggerCalls[0].attempts, 1);
+});
